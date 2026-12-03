@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { financialChanges, journalPositionEdit } from "./financial-edit";
+import { atomicFinancialEdit, financialChanges, journalPositionEdit } from "./financial-edit";
 import { REGISTRY_KEY, emptyRegistry } from "./financial-registry";
 
 const store = () => { const m = new Map<string, string>(); return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), m }; };
@@ -16,5 +16,25 @@ describe("modification manuelle d'une position", () => {
     const j = JSON.parse(s.m.get(REGISTRY_KEY)!).journal;
     expect(j).toHaveLength(2);
     expect(j[0]).toMatchObject({ at: "2026-12-03T14:00:00.000Z", itemId: "w:x", action: "modification", before: { quantity: 1 }, after: { quantity: 2 } });
+  });
+});
+
+describe("enregistrement atomique", () => {
+  const setup = () => { const s = { ...store(), removeItem: (k: string) => void 0 }; s.setItem(REGISTRY_KEY, JSON.stringify(emptyRegistry())); s.setItem("pos", "AVANT"); return s; };
+  const ch = [{ field: "quantity", label: "Quantité", before: 1, after: 2 }];
+  it("annule la trace si la modification financière échoue", () => {
+    const s = setup(); const reg = s.getItem(REGISTRY_KEY);
+    expect(() => atomicFinancialEdit(s, "pos", () => journalPositionEdit(s, "w:x", "X", ch), () => { s.setItem("pos", "APRÈS"); throw new Error("refus"); })).toThrow(/annulée/);
+    expect(s.getItem(REGISTRY_KEY)).toBe(reg); expect(s.getItem("pos")).toBe("AVANT");
+  });
+  it("n'applique pas la modification si le journal échoue", () => {
+    const s = setup(); let applied = false;
+    expect(() => atomicFinancialEdit(s, "pos", () => { throw new Error("quota"); }, () => { applied = true; })).toThrow(/Aucune donnée/);
+    expect(applied).toBe(false); expect(s.getItem("pos")).toBe("AVANT");
+  });
+  it("enregistre la modification et sa trace ensemble", () => {
+    const s = setup();
+    atomicFinancialEdit(s, "pos", () => journalPositionEdit(s, "w:x", "X", ch), () => s.setItem("pos", "APRÈS"));
+    expect(s.getItem("pos")).toBe("APRÈS"); expect(JSON.parse(s.getItem(REGISTRY_KEY)!).journal).toHaveLength(1);
   });
 });

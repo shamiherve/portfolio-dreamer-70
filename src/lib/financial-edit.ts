@@ -17,3 +17,18 @@ export function journalPositionEdit(storage: Pick<Storage, "getItem" | "setItem"
   const next = registrySchema.parse({ ...r, journal: [...(r.journal ?? []), { id: `${at}:instrument:${itemId}:edit`, at, kind: "instrument", itemId, action: "modification", before: pick("before"), after: pick("after") }] });
   storage.setItem(REGISTRY_KEY, JSON.stringify(next));
 }
+
+/**
+ * Journal-first write with rollback: the journal line is written, then the position change;
+ * if either step throws, both keys are restored to their exact previous raw content.
+ */
+export function atomicFinancialEdit(storage: Pick<Storage, "getItem" | "setItem" | "removeItem">, dataKey: string, writeJournal: () => void, applyChange: () => void) {
+  const saved = [REGISTRY_KEY, dataKey].map(k => [k, storage.getItem(k)] as const);
+  try { writeJournal(); applyChange(); }
+  catch (e) {
+    let restored = true;
+    for (const [k, v] of saved) { if (storage.getItem(k) === v) continue; try { if (v === null) storage.removeItem(k); else storage.setItem(k, v); } catch { restored = false; } }
+    const reason = e instanceof Error ? e.message : "erreur inconnue";
+    throw new Error(restored ? `Modification annulée : la trace dans le journal n’a pas pu être garantie (${reason}). Aucune donnée n’a été changée.` : `Échec de l’enregistrement et du retour arrière (${reason}). Restaurez votre dernière sauvegarde complète.`);
+  }
+}

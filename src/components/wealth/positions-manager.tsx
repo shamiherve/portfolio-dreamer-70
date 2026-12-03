@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Pencil, Plus, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { usePortfolio } from "@/lib/use-portfolio";
 import { useWealth } from "@/lib/use-wealth";
-import { holdingError, holdingValue, type Holding, type Wealth } from "@/lib/wealth";
+import { WEALTH_KEY, holdingError, holdingValue, type Holding, type Wealth } from "@/lib/wealth";
 import { makeId } from "@/lib/portfolio";
 import { eur } from "@/lib/rebalance";
 import { field } from "./shared";
@@ -13,8 +13,10 @@ import { useFinancialRegistry } from "@/lib/use-financial-registry";
 import { useLocalRecord } from "@/lib/use-local-record";
 import { LEDGER_KEY, emptyLedger, ledgerSchema } from "@/lib/ledger";
 import { buildWealthSnapshot } from "@/lib/wealth-snapshot";
-import { financialChanges, journalPositionEdit, type FieldChange } from "@/lib/financial-edit";
+import { atomicFinancialEdit, financialChanges, journalPositionEdit, type FieldChange } from "@/lib/financial-edit";
 import { FinancialEditConfirm } from "./financial-edit-confirm";
+import { notifyLocalData } from "@/lib/local-data-events";
+import { REGISTRY_KEY } from "@/lib/financial-registry";
 
 const holdingLabels = { quantity: "Quantité", price: "Cours", fxRate: "Taux de change", value: "Valorisation (€)", priceDate: "Date du cours" } as const;
 
@@ -59,16 +61,17 @@ export function PositionsManager() {
   const ledger = useLocalRecord(LEDGER_KEY, emptyLedger, raw => ledgerSchema.parse(raw), "Grand livre illisible.");
   const [editing, setEditing] = useState<Holding | null>(null);
   const [msg, setMsg] = useState("");
+  const [pending, setPending] = useState<{ h: Holding; changes: FieldChange[] } | null>(null);
+  const lastError = useRef("");
   if (!hydrated || !wh || !fin.ready || !ledger.ready) return <p className="p-8">Chargement des données locales…</p>;
   const snapshot = buildWealthSnapshot(portfolio, wealth, fin.registry, ledger.value, new Date().toISOString().slice(0, 10));
   const allLines = snapshot.lines.filter(l => l.source === "holding").map(l => ({ ...l, ref: l.holding }));
   const lines = allLines.filter(l => l.source !== "etf");
   const total = snapshot.knownTotal;
   const n = (id: string, list: { id: string; name: string }[]) => list.find(x => x.id === id)?.name ?? id;
-  const [pending, setPending] = useState<{ h: Holding; changes: FieldChange[] } | null>(null);
   const request = (raw: Holding) => { const before = wealth.holdings.find(x => x.id === raw.id); const input = before ? { ...raw, accountId: before.accountId, classId: before.classId, kind: before.kind } : raw; const changes = before ? financialChanges(before, input, holdingLabels) : []; if (changes.length) setPending({ h: input, changes }); else save(input); };
-  const confirmPending = () => { if (!pending) return; const { h, changes } = pending; setPending(null); if (save(h)) { try { journalPositionEdit(localStorage, `w:${h.id}`, h.name, changes); window.dispatchEvent(new Event("financial-registry-changed")); } catch { setMsg("Position enregistrée, mais l’inscription au journal a échoué."); } } };
-  const save = (input: Holding): boolean => { const before = wealth.holdings.find(x => x.id === input.id); const beforeMarket = before?.market; const manualEdit = beforeMarket && beforeMarket.priceMode === "auto" && before.kind === "quantity" && before.price !== input.price; const h = manualEdit && beforeMarket ? { ...input, market: { ...beforeMarket, priceMode: "manual" as const, quoteStatus: "manual" as const } } : input; try { commit(w => ({ ...w, holdings: w.holdings.some(x => x.id === h.id) ? w.holdings.map(x => x.id === h.id ? h : x) : [...w.holdings, h] })); setEditing(null); setMsg(manualEdit ? "Position enregistrée. Cours saisi à la main : la ligne passe en cours manuel (réactivable dans Contrôle des instruments)." : "Position enregistrée."); return true; } catch (e) { setMsg(e instanceof Error ? e.message : "Enregistrement impossible."); return false; } };
+  const confirmPending = () => { if (!pending) return; const { h, changes } = pending; setPending(null); try { atomicFinancialEdit(localStorage, WEALTH_KEY, () => journalPositionEdit(localStorage, `w:${h.id}`, h.name, changes), () => { if (!save(h, true)) throw new Error(lastError.current || "enregistrement refusé"); }); notifyLocalData([REGISTRY_KEY, WEALTH_KEY]); window.dispatchEvent(new Event("financial-registry-changed")); } catch (e) { notifyLocalData([REGISTRY_KEY, WEALTH_KEY]); setMsg(e instanceof Error ? e.message : "Enregistrement impossible."); } };
+  const save = (input: Holding, strict = false): boolean => { lastError.current = ""; const before = wealth.holdings.find(x => x.id === input.id); const beforeMarket = before?.market; const manualEdit = beforeMarket && beforeMarket.priceMode === "auto" && before.kind === "quantity" && before.price !== input.price; const h = manualEdit && beforeMarket ? { ...input, market: { ...beforeMarket, priceMode: "manual" as const, quoteStatus: "manual" as const } } : input; try { commit(w => ({ ...w, holdings: w.holdings.some(x => x.id === h.id) ? w.holdings.map(x => x.id === h.id ? h : x) : [...w.holdings, h] })); setEditing(null); setMsg(manualEdit ? "Position enregistrée. Cours saisi à la main : la ligne passe en cours manuel (réactivable dans Contrôle des instruments)." : "Position enregistrée."); return true; } catch (e) { lastError.current = e instanceof Error ? e.message : "Enregistrement impossible."; if (!strict) setMsg(lastError.current); return false; } };
   return <main className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6">
     <header className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-xs uppercase tracking-wide text-muted-foreground">Toutes enveloppes</p><h1 className="text-2xl font-semibold">Positions individuelles</h1></div>
       <Button size="sm" asChild><Link to="/gestion"><Plus />Gérer mes instruments</Link></Button></header>

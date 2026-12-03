@@ -119,7 +119,7 @@ function Changed({ at, label = "Modifié le" }: { at: string | null; label?: str
   return at ? <span className="block text-xs text-muted-foreground">{label} {when(at)}</span> : null;
 }
 const actions = { creation: "Création", modification: "Modification", activation: "Réactivation", desactivation: "Désactivation", suppression: "Suppression" } as const;
-const fieldLabels: Record<string, string> = { name: "Nom", type: "Type", institution: "Établissement", targetAccountId: "Enveloppe cible", currency: "Devise", openedAt: "Ouverture", mode: "Valorisation", active: "Statut", accountId: "Compte", isin: "ISIN", ticker: "Ticker", exchange: "Place", classId: "Classe", quantity: "Quantité" };
+const fieldLabels: Record<string, string> = { name: "Nom", type: "Type", institution: "Établissement", targetAccountId: "Enveloppe cible", currency: "Devise", openedAt: "Ouverture", mode: "Valorisation", active: "Statut", accountId: "Compte", isin: "ISIN", ticker: "Ticker", exchange: "Place", classId: "Classe", quantity: "Quantité", price: "Cours", fxRate: "Taux de change", value: "Valorisation (€)", priceDate: "Date du cours" };
 const show = (v: unknown) => v === null || v === undefined || v === "" ? "—" : typeof v === "boolean" ? (v ? "actif" : "inactif") : String(v);
 /** Append-only trace of changes made here; changes made before the journal existed are not reconstructed. */
 function RegistryJournal({ registry, kind }: { registry: FinancialRegistry; kind: "account" | "instrument" }) {
