@@ -59,11 +59,11 @@ export function WealthDashboard() {
   const maxEur = all.length ? all.reduce((m, r) => Math.abs(r.diffEur) > Math.abs(m.diffEur) ? r : m) : null;
   const maxPp = all.length ? all.reduce((m, r) => Math.abs(r.diffPp) > Math.abs(m.diffPp) ? r : m) : null;
   const overall = frozen.total > 0 ? frozen.classRows.reduce((s, r) => s + Math.abs(r.diffPp), 0) / 2 : 0;
-  const gapRows = [...frozen.classRows].sort((x, y) => Math.abs(y.diffPp) - Math.abs(x.diffPp));
+  const gapRows = [...a.classRows].sort((x, y) => Math.abs(y.diffPp) - Math.abs(x.diffPp));
   return <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
     <header className="flex flex-wrap items-end justify-between gap-2">
       <div><p className="text-xs uppercase tracking-wide text-muted-foreground">Vue globale</p><h1 className="text-2xl font-semibold">Dashboard Patrimonial</h1></div>
-      <p className="text-xs text-muted-foreground">Dernière valorisation : {a.lastDate ? new Date(a.lastDate).toLocaleDateString("fr-FR") : "—"}</p>
+      <div className="flex flex-wrap items-center gap-2"><p className="text-xs text-muted-foreground">Dernière valorisation : {a.lastDate ? new Date(a.lastDate).toLocaleDateString("fr-FR") : "—"}</p><Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => { void quotes.refresh(); void market.refresh(); }} disabled={market.busy !== null || quotes.loading}><RefreshCw className={market.busy !== null || quotes.loading ? "animate-spin" : ""} />Actualiser tous les cours</Button></div>
     </header>
     {(error || we || fin.error || ledger.error) && <p role="alert" className="text-sm text-destructive">{error ?? we ?? fin.error ?? ledger.error}</p>}
     {a.issues.length > 0 && <div role="alert" className="rounded-md border border-warning/50 bg-warning/10 p-3 text-sm"><p className="flex items-center gap-2 font-medium"><AlertTriangle className="size-4" />Cibles incohérentes — résultats à interpréter avec prudence</p><ul className="ml-6 list-disc">{a.issues.map(i => <li key={i}>{i}</li>)}</ul><Link to="/allocation" className="underline">Consulter les cibles figées</Link></div>}
