@@ -4,11 +4,15 @@ import { Pencil, Plus, Save, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { usePortfolio } from "@/lib/use-portfolio";
 import { useWealth } from "@/lib/use-wealth";
-import { holdingError, holdingValue, unifiedLines, type Holding, type Wealth } from "@/lib/wealth";
+import { holdingError, holdingValue, type Holding, type Wealth } from "@/lib/wealth";
 import { makeId } from "@/lib/portfolio";
 import { eur } from "@/lib/rebalance";
 import { field } from "./shared";
 import { AdditionalFinancial } from "./additional-financial";
+import { useFinancialRegistry } from "@/lib/use-financial-registry";
+import { useLocalRecord } from "@/lib/use-local-record";
+import { LEDGER_KEY, emptyLedger, ledgerSchema } from "@/lib/ledger";
+import { buildWealthSnapshot } from "@/lib/wealth-snapshot";
 
 const blank = (w: Wealth): Holding => ({ id: makeId(), name: "", isin: "", ticker: "", exchange: "", accountId: w.accounts.find(a => a.id === "cto")?.id ?? w.accounts[0]?.id ?? "cto", classId: w.classes.find(c => c.id === "stocks")?.id ?? w.classes[0]?.id ?? "stocks", kind: "quantity", currency: "EUR", quantity: 0, price: null, fxRate: 1, fractional: false, value: 0, priceDate: null });
 const num = (s: string) => s.trim() === "" ? NaN : Number(s.replace(",", "."));
@@ -47,12 +51,15 @@ function HoldingForm({ initial, wealth, onSave, onCancel }: { initial: Holding; 
 export function PositionsManager() {
   const { portfolio, hydrated } = usePortfolio();
   const { wealth, hydrated: wh, error, commit } = useWealth();
+  const fin = useFinancialRegistry();
+  const ledger = useLocalRecord(LEDGER_KEY, emptyLedger, raw => ledgerSchema.parse(raw), "Grand livre illisible.");
   const [editing, setEditing] = useState<Holding | null>(null);
   const [msg, setMsg] = useState("");
-  if (!hydrated || !wh) return <p className="p-8">Chargement des données locales…</p>;
-  const allLines = unifiedLines(portfolio, wealth);
+  if (!hydrated || !wh || !fin.ready || !ledger.ready) return <p className="p-8">Chargement des données locales…</p>;
+  const snapshot = buildWealthSnapshot(portfolio, wealth, fin.registry, ledger.value, new Date().toISOString().slice(0, 10));
+  const allLines = snapshot.lines.filter(l => l.source === "holding").map(l => ({ ...l, ref: l.holding }));
   const lines = allLines.filter(l => l.source !== "etf");
-  const total = allLines.reduce((s, l) => s + l.value, 0);
+  const total = snapshot.knownTotal;
   const n = (id: string, list: { id: string; name: string }[]) => list.find(x => x.id === id)?.name ?? id;
   const save = (input: Holding) => { const before = wealth.holdings.find(x => x.id === input.id); const beforeMarket = before?.market; const manualEdit = beforeMarket && beforeMarket.priceMode === "auto" && before.kind === "quantity" && before.price !== input.price; const h = manualEdit && beforeMarket ? { ...input, market: { ...beforeMarket, priceMode: "manual" as const, quoteStatus: "manual" as const } } : input; try { commit(w => ({ ...w, holdings: w.holdings.some(x => x.id === h.id) ? w.holdings.map(x => x.id === h.id ? h : x) : [...w.holdings, h] })); setEditing(null); setMsg(manualEdit ? "Position enregistrée. Cours saisi à la main : la ligne passe en cours manuel (réactivable dans Contrôle des instruments)." : "Position enregistrée."); } catch (e) { setMsg(e instanceof Error ? e.message : "Enregistrement impossible."); } };
   return <main className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6">
@@ -66,14 +73,14 @@ export function PositionsManager() {
       <tbody>{lines.map(l => { const h = l.ref; const etf = l.source === "etf" ? portfolio.positions.find(p => `etf:${p.id}` === l.id) : null; return <tr key={l.id} className="border-b border-border/60">
         <td className="px-2 py-2">{l.name}{etf && <span className="ml-2 rounded bg-secondary px-1.5 text-xs">ETF · cours Euronext</span>}</td>
         <td className="px-2 py-2 font-mono text-xs">{etf?.isin ?? h?.isin}{(h?.ticker) && ` · ${h.ticker}`}</td>
-        <td className="px-2 py-2">{n(l.accountId, wealth.accounts)}</td><td className="px-2 py-2">{n(l.classId, wealth.classes)}</td>
+        <td className="px-2 py-2">{n(l.accountId, wealth.accounts)}</td><td className="px-2 py-2">{n(l.classId ?? "", wealth.classes)}</td>
         <td className="px-2 py-2 font-mono">{etf ? etf.quantity : h?.kind === "value" ? "—" : h?.quantity}</td>
         <td className="px-2 py-2 font-mono">{etf ? (etf.price ?? "—") : h?.kind === "value" ? "—" : (h?.price ?? "—")}</td>
         <td className="px-2 py-2">{etf ? "EUR" : h?.currency}</td><td className="px-2 py-2">{l.date ? new Date(l.date).toLocaleDateString("fr-FR") : "—"}</td>
-        <td className="px-2 py-2 font-mono">{eur(l.value)}</td>
+        <td className="px-2 py-2 font-mono">{l.value === null ? "Indisponible" : eur(l.value)}</td>
         <td className="px-2 py-2 text-right">{etf ? <Link to="/" className="text-xs underline">Gérer</Link> : h && <span className="inline-flex gap-1"><Button size="icon" variant="ghost" aria-label={`Modifier ${l.name}`} onClick={() => setEditing(h)}><Pencil /></Button><Button size="icon" variant="ghost" aria-label={`Supprimer ${l.name}`} onClick={() => { if (confirm(`Supprimer « ${l.name} » ?`)) { commit(w => ({ ...w, holdings: w.holdings.filter(x => x.id !== h.id) })); setMsg("Position supprimée."); } }}><Trash2 /></Button></span>}</td>
       </tr>; })}</tbody>
-      <tfoot><tr><td colSpan={8} className="px-2 py-2 font-medium">Total des positions individuelles</td><td className="px-2 py-2 font-mono font-medium">{eur(lines.reduce((s, l) => s + l.value, 0))}</td><td /></tr></tfoot>
+      <tfoot><tr><td colSpan={8} className="px-2 py-2 font-medium">Total des positions individuelles{lines.some(l => l.value === null) ? " connues (incomplet)" : ""}</td><td className="px-2 py-2 font-mono font-medium">{eur(lines.reduce((s, l) => s + (l.value ?? 0), 0))}</td><td /></tr></tfoot>
     </table></div>
     <p className="text-xs text-muted-foreground">Les ETF sont consultables dans le Portefeuille ETF ; les nouveaux supports ci-dessous proviennent de Gestion.</p>
     <Button asChild variant="link" className="p-0"><Link to="/">Consulter les ETF détenus</Link></Button>

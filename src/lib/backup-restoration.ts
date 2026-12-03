@@ -78,10 +78,12 @@ export function appendLedger(storage: LocalStorageAccess, ledger: Ledger, expect
   atomicLocalWrite(storage, { [LEDGER_KEY]: JSON.stringify(next) }, safety.content, expected);
 }
 export function potentialDuplicate(e: LedgerEvent, others: LedgerEvent[]) {
-  return others.find(old => old.id !== e.id && old.accountId === e.accountId && old.type === e.type && old.isin === e.isin && old.operationDate === e.operationDate && old.quantity === e.quantity && Math.abs(old.amount - e.amount) <= 0.02 && (old.timestamp === e.timestamp || old.timestamp === null || e.timestamp === null)) ?? null;
+  return others.find(old => old.id !== e.id && old.accountId === e.accountId && old.type === e.type && old.isin === e.isin && (e.isin || !old.instrumentId || !e.instrumentId || old.instrumentId === e.instrumentId) && old.operationDate === e.operationDate && old.quantity === e.quantity && Math.abs(old.amount - e.amount) <= 0.02 && (old.timestamp === e.timestamp || old.timestamp === null || e.timestamp === null)) ?? null;
 }
 /** Shared write-boundary checks for imported and manual events. */
 export function assertIncoming(e: LedgerEvent, others: LedgerEvent[], known: ReturnType<typeof instruments>, portfolio: Portfolio) {
+  if ((e.type === "buy" || e.type === "sell") && !e.isin && (e.accountId === "pea" || e.accountId === "cto" || !known.some(k => k.accountId === e.accountId && k.id === e.instrumentId && !k.isin))) throw new Error("Affectation par montant : support du compte requis, hors PEA/CTO.");
+  if (e.type === "withdrawal" && e.instrumentId && known.some(k => k.id === e.instrumentId && !k.isin)) throw new Error("Retrait externe : utilisez les liquidités du compte. Pour racheter un support, saisissez d’abord une vente vers ces liquidités.");
   if (e.accountId === "pea" && ["buy", "sell", "dividend", "split"].includes(e.type) && known.filter(k => k.accountId === "pea" && k.isin === e.isin && k.id === e.instrumentId).length !== 1) throw new Error("PEA : instrument absent du référentiel local ; écriture refusée.");
   if (existingEtf(e, portfolio)) throw new Error("Transaction ETF déjà présente dans ce navigateur : écriture refusée.");
   if (potentialDuplicate(e, others)) throw new Error("Doublon potentiel dans le grand livre local : écriture refusée.");

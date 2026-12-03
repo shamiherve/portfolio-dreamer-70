@@ -53,6 +53,7 @@ export function buildDraft(input: ManualInput, ctx: { portfolio: Portfolio; weal
   if (needsInstrument(t) && !inst) errors.push("Instrument obligatoire, choisi dans le référentiel du compte.");
   // Allocation of contract cash to an ISIN-less manual support (e.g. euro fund): a distinct buy/sell by amount only, no units.
   const amountOnly = Boolean(inst && !inst.isin && (t === "buy" || t === "sell") && ctx.registry?.instruments.some(x => x.id === inst.id && !x.legacyRef && x.mode === "manual"));
+  if (amountOnly && (input.accountId === "pea" || input.accountId === "cto")) errors.push("PEA/CTO : achat ou vente de titres avec ISIN et quantité requis ; l’affectation par montant seul est réservée aux supports des nouveaux comptes.");
   if (inst && !inst.isin && !amountOnly) errors.push("Instrument sans ISIN : enregistrement impossible.");
   const quantity = num(input.quantity), price = num(input.price), grossIn = num(input.gross), feesIn = num(input.fees) ?? 0, netIn = num(input.net), ratio = num(input.splitRatio);
   if (needsQuantity(t) && t !== "corporate_action" && !amountOnly && (quantity === null || Number.isNaN(quantity) || quantity <= 0)) errors.push("Quantité strictement positive obligatoire.");

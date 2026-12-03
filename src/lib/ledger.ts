@@ -46,7 +46,7 @@ export function instruments(portfolio: Portfolio, wealth: Wealth, registry?: Fin
 }
 // Exact economic key excludes file/line and UI labels so retrying another export cannot duplicate cash.
 export function eventKey(e: LedgerEvent) {
-  return JSON.stringify([e.accountId, e.type, e.operationDate, e.settlementDate, e.timestamp, e.isin, e.quantity, e.executionPrice, e.amount, e.fees, e.taxes, e.withholding, e.currency, e.fxRate, e.splitRatio, e.transferId]);
+  return JSON.stringify([e.accountId, e.type, e.operationDate, e.settlementDate, e.timestamp, e.isin, e.quantity, e.executionPrice, e.amount, e.fees, e.taxes, e.withholding, e.currency, e.fxRate, e.splitRatio, e.transferId, ...(e.isin ? [] : [e.instrumentId])]);
 }
 export function referenceKey(e: LedgerEvent) { return e.source.reference ? `${e.accountId}\u0000${e.source.broker}\u0000${e.source.reference}\u0000${e.type}` : null; }
 export function existingEtf(e: LedgerEvent, portfolio: Portfolio) {

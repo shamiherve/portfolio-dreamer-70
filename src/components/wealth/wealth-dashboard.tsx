@@ -9,7 +9,8 @@ import { useMarket } from "@/lib/use-market";
 import { QuoteStatusPanel } from "./quote-status";
 import { WealthEvolution } from "./wealth-evolution";
 import { AdditionalFinancial } from "./additional-financial";
-import { withLinkedSupports, UNINVESTED_CLASS } from "@/lib/financial-registry";
+import { UNINVESTED_CLASS } from "@/lib/financial-registry";
+import { buildWealthSnapshot } from "@/lib/wealth-snapshot";
 import { useFinancialRegistry } from "@/lib/use-financial-registry";
 import { useLocalRecord } from "@/lib/use-local-record";
 import { LEDGER_KEY, emptyLedger, ledgerSchema } from "@/lib/ledger";
@@ -32,8 +33,10 @@ export function WealthDashboard() {
   const ledger = useLocalRecord(LEDGER_KEY, emptyLedger, raw => ledgerSchema.parse(raw), "Grand livre illisible.");
   const rawWealth = wealth;
   // Real allocation: supports of linked accounts (e.g. Linxea → AV) count once, in memory only; saved data and targets are untouched.
-  const realWealth = useMemo(() => fin.ready && !fin.error && ledger.ready && !ledger.error ? withLinkedSupports(fin.registry, rawWealth, new Date().toISOString().slice(0, 10), ledger.value.events) : rawWealth, [fin.ready, fin.error, fin.registry, ledger.ready, ledger.error, ledger.value, rawWealth]);
-  const a = useMemo(() => analyse(portfolio, realWealth), [portfolio, realWealth]);
+  const snapshot = useMemo(() => buildWealthSnapshot(portfolio, rawWealth, fin.registry, ledger.value, new Date().toISOString().slice(0, 10)), [portfolio, rawWealth, fin.registry, ledger.value]);
+  const realWealth = snapshot.scoreWealth;
+  const a = snapshot.allocation;
+  const frozen = snapshot.scoreAnalysis;
   const [mode, setMode] = useState<"amount" | "target">("amount");
   const [amount, setAmount] = useState("1000");
   const [account, setAccount] = useState(ETF_ACCOUNT);
@@ -45,16 +48,16 @@ export function WealthDashboard() {
   const best = useMemo(() => single ? bestAccount(portfolio, realWealth, amt) : null, [single, portfolio, realWealth, amt]);
   const etfPart = single ? (sim?.split.find(s => s.classId === ETF_CLASS)?.value ?? 0) : (allSim?.byClass.find(c => c.id === ETF_CLASS)?.value ?? 0);
   const etfPlan = useMemo(() => { try { return mode === "amount" && amt > 0 && etfPart > 0 ? wholeUnitProposal(portfolio.positions, etfPart, "budget") : null; } catch { return null; } }, [mode, amt, portfolio.positions, etfPart]);
-  if (!hydrated || !wh) return <p className="p-8">Chargement des données locales…</p>;
+  if (!hydrated || !wh || !fin.ready || !ledger.ready) return <p className="p-8">Chargement des données locales…</p>;
   const name = (id: string, list: { id: string; name: string }[]) => list.find(x => x.id === id)?.name ?? id;
-  const causes = [...a.classRows, ...a.accountRows].filter(r => r.status !== "balanced").sort((x, y) => Math.abs(y.diffPp) - Math.abs(x.diffPp)).slice(0, 3);
-  const under = a.classRows.filter(r => r.status === "under").sort((x, y) => x.diffEur - y.diffEur);
-  const over = a.classRows.filter(r => r.status === "over").sort((x, y) => y.diffPp - x.diffPp);
-  const underAcc = a.accountRows.filter(r => r.status === "under").sort((x, y) => x.diffEur - y.diffEur);
-  const all = [...a.classRows, ...a.accountRows];
+  const causes = [...frozen.classRows, ...frozen.accountRows].filter(r => r.status !== "balanced").sort((x, y) => Math.abs(y.diffPp) - Math.abs(x.diffPp)).slice(0, 3);
+  const under = frozen.classRows.filter(r => r.status === "under").sort((x, y) => x.diffEur - y.diffEur);
+  const over = frozen.classRows.filter(r => r.status === "over").sort((x, y) => y.diffPp - x.diffPp);
+  const underAcc = frozen.accountRows.filter(r => r.status === "under").sort((x, y) => x.diffEur - y.diffEur);
+  const all = [...frozen.classRows, ...frozen.accountRows];
   const maxEur = all.length ? all.reduce((m, r) => Math.abs(r.diffEur) > Math.abs(m.diffEur) ? r : m) : null;
   const maxPp = all.length ? all.reduce((m, r) => Math.abs(r.diffPp) > Math.abs(m.diffPp) ? r : m) : null;
-  const overall = a.total > 0 ? a.classRows.reduce((s, r) => s + Math.abs(r.diffPp), 0) / 2 : 0;
+  const overall = frozen.total > 0 ? frozen.classRows.reduce((s, r) => s + Math.abs(r.diffPp), 0) / 2 : 0;
   return <main className="mx-auto max-w-7xl space-y-10 px-4 py-8 sm:px-6">
     <header className="flex flex-wrap items-end justify-between gap-4">
       <div><p className="text-xs uppercase tracking-wide text-muted-foreground">Vue globale</p><h1 className="text-2xl font-semibold">Dashboard Patrimonial</h1></div>
@@ -62,24 +65,25 @@ export function WealthDashboard() {
         <Button size="sm" variant="ghost" onClick={() => void quotes.refresh()} disabled={quotes.loading}><RefreshCw className={quotes.loading ? "animate-spin" : ""} />Actualiser les cours ETF</Button>{quotes.status && <p>{quotes.status}</p>}</div>
     </header>
     <QuoteStatusPanel portfolio={portfolio} wealth={wealth} busy={market.busy !== null || quotes.loading} message={[market.message, quotes.status].filter(Boolean).join(" ")} onRefresh={() => { void quotes.refresh(); void market.refresh(); }} />
-    {(error || we) && <p role="alert" className="text-sm text-destructive">{error ?? we}</p>}
+    {(error || we || fin.error || ledger.error) && <p role="alert" className="text-sm text-destructive">{error ?? we ?? fin.error ?? ledger.error}</p>}
     {a.issues.length > 0 && <div role="alert" className="rounded-md border border-warning/50 bg-warning/10 p-3 text-sm"><p className="flex items-center gap-2 font-medium"><AlertTriangle className="size-4" />Cibles incohérentes — résultats à interpréter avec prudence</p><ul className="ml-6 list-disc">{a.issues.map(i => <li key={i}>{i}</li>)}</ul><Link to="/allocation" className="underline">Consulter les cibles figées</Link></div>}
-    {a.unvalued.length > 0 && <p className="text-sm text-warning">Positions sans cours, comptées à 0 € : {a.unvalued.join(", ")}.</p>}
+    {snapshot.issues.map(issue => <p key={issue} role="alert" className="text-sm text-warning">{issue}</p>)}
 
     <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-      <Stat label="Valeur du périmètre d’allocation" value={eur(a.total)} />
-      <Stat label="Score d’équilibre global" value={scoreText(a.score)} hint={a.score === null ? "Portefeuille vide" : scoreLabel(a.score)} />
+      <Stat label="Valeur patrimoniale réelle" value={snapshot.total === null ? "Indisponible" : eur(snapshot.total)} />
+      <Stat label="Score d’équilibre global" value={scoreText(frozen.score)} hint={frozen.score === null ? "Portefeuille vide" : scoreLabel(frozen.score)} />
       <Stat label="Écart global (classes)" value={`${overall.toFixed(1)} pp`} hint="½ Σ |écart| par classe" />
-      <Stat label="Scores détaillés" value={`${scoreText(a.classScore)} · ${scoreText(a.accountScore)}`} hint="Classes d’actifs · Comptes" />
-      {a.accountRows.map(r => <Stat key={r.id} label={r.name} value={eur(r.value)} hint={`${fmtPct(r.actual)} actuel · cible ${fmtPct(r.target)}`} />)}
+      <Stat label="Scores détaillés" value={`${scoreText(frozen.classScore)} · ${scoreText(frozen.accountScore)}`} hint="Classes d’actifs · Comptes" />
+      {a.accountRows.map(r => <Stat key={r.id} label={r.name} value={snapshot.total === null ? `${eur(r.value)} connus` : eur(r.value)} hint={`${fmtPct(r.actual)} actuel · cible ${fmtPct(r.target)}`} />)}
     </section>
+    <p className="text-xs text-muted-foreground">Allocation réelle : supports et liquidités documentées. Scores, recommandations et simulations conservés sur leur périmètre de référence ({eur(frozen.total)}).</p>
     <WealthEvolution portfolio={portfolio} wealth={wealth} />
     <AdditionalFinancial wealth={wealth} />
     {causes.length > 0 && <p className="text-sm text-muted-foreground">Principales causes d’écart : {causes.map(c => `${c.name} (${fmtPp(c.diffPp)})`).join(" ; ")}.</p>}
 
     <section className="space-y-3"><h2 className="text-lg font-semibold">Allocation</h2>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Donut title="Actuel par classe" data={a.classRows.map(r => ({ name: r.name, value: r.value, pct: r.actual }))} />
+        <Donut title="Actuel par classe" data={[...a.classRows.map(r => ({ name: r.name, value: r.value, pct: r.actual })), { name: "Liquidités non investies", value: snapshot.cash, pct: a.total > 0 ? snapshot.cash / a.total * 100 : 0 }]} />
         <Donut title="Cible par classe" data={a.classRows.map(r => ({ name: r.name, value: r.targetValue, pct: r.target }))} />
         <Donut title="Actuel par compte" data={a.accountRows.map(r => ({ name: r.name, value: r.value, pct: r.actual }))} />
         <Donut title="Cible par compte" data={a.accountRows.map(r => ({ name: r.name, value: r.targetValue, pct: r.target }))} />
@@ -100,7 +104,7 @@ export function WealthDashboard() {
         <Mini label="Plus grand écart en €" v={maxEur && a.total > 0 ? `${maxEur.name} (${eur(maxEur.diffEur)})` : "—"} />
         <Mini label="Plus grand écart en pp" v={maxPp && a.total > 0 ? `${maxPp.name} (${fmtPp(maxPp.diffPp)})` : "—"} />
       </div>
-      <ul className="list-disc space-y-1 pl-5 text-sm">{recommendations(a).map(r => <li key={r}>{r}</li>)}</ul>
+      <ul className="list-disc space-y-1 pl-5 text-sm">{recommendations(frozen).map(r => <li key={r}>{r}</li>)}</ul>
       <p className="text-xs text-muted-foreground">Informations uniquement : aucune vente n’est jamais recommandée et aucun ordre n’est passé.</p>
     </section>
 

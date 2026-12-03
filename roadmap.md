@@ -1,4 +1,8 @@
 # ETF dashboard finalization
+- [x] Add the approved shared wealth snapshot and 03/12 reference/rule tests, preserving the existing score denominator and buy-only engines; real reference total 3,100.46 EUR.
+- [x] Connect Dashboard, Positions, Gestion and Instruments to shared invested/cash/total values; include signed PEA/CTO cash in real allocation only.
+- [x] Connect manual account history and benchmark comparison to dated movements plus end-of-day valuations; preserve PEA/CTO historical pricing and returns; distinguish external withdrawals, support redemptions and same-day allocations to different supports.
+- [x] Verify reference backup compatibility and 328 regression tests; nine-page read-only storage equality, four-page desktop/mobile totals, ledger-only Linxea history and confirmed redemption/withdrawal UI read-back pass on isolated copies; habitual-browser data untouched, live external market requests blocked during reference checks.
 - [x] Harmonize nine pages through shared local subscriptions, canonical account/instrument labels, write-boundary uniqueness and automatic history refresh, without rewriting existing holdings or frozen targets.
 - [x] Verify cross-page updates, duplicate protection, backup compatibility and unchanged allocation calculations on a backed-up synthetic copy; document unresolved ledger/holding reconciliation rather than silently replacing values.
 - [x] Add isolated dynamic account/instrument management and append-only manual valuations, without changing existing allocation calculations; additional actual totals and history remain separately labelled.

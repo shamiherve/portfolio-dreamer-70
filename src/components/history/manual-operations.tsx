@@ -37,6 +37,7 @@ export function ManualOperations({ data, expected, onSaved }: { data: CompleteBa
     } catch (e) { setError(e instanceof Error ? e.message : "Enregistrement refusé."); }
   };
   const t = form.type;
+  const amountOnly = (t === "buy" || t === "sell") && known.some(i => i.id === form.instrumentId && !i.isin);
   return <section className="space-y-4 border-b border-border pb-6" aria-label="Saisie manuelle">
     <div className="flex flex-wrap items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">Opérations du grand livre</h2><p className="text-sm text-muted-foreground">Import Excel et saisie manuelle alimentent le même grand livre. Les opérations importées sont protégées ; seules les saisies manuelles se modifient.</p></div>
       <Button disabled={!data} onClick={() => { setId(crypto.randomUUID()); setOpen(o => !o); setEditing(null); setForm(emptyInput()); setConfirmed(false); }}><Plus />Ajouter une opération</Button></div>
@@ -49,9 +50,9 @@ export function ManualOperations({ data, expected, onSaved }: { data: CompleteBa
         <label className="space-y-1 text-xs text-muted-foreground">Type<select aria-label="Type" className={inputClass} value={t} onChange={e => set({ type: e.target.value as ManualType })}>{manualTypes.map(x => <option key={x} value={x}>{x === "corporate_action" ? "Autre opération sur titres" : operationLabels[x]}</option>)}</select></label>
         <label className="space-y-1 text-xs text-muted-foreground">Date de l’opération<input aria-label="Date de l’opération" type="date" className={inputClass} value={form.date} max={now.slice(0, 10)} onChange={e => set({ date: e.target.value })} /></label>
         {needsInstrument(t) && <label className="space-y-1 text-xs text-muted-foreground">Instrument<select aria-label="Instrument" className={inputClass} value={form.instrumentId} onChange={e => set({ instrumentId: e.target.value })}><option value="">Choisir…</option>{known.map(i => <option key={i.id} value={i.id}>{i.name} · {i.isin || "affectation par montant"}</option>)}</select></label>}
-        {needsQuantity(t) && t !== "corporate_action" && <label className="space-y-1 text-xs text-muted-foreground">{t === "split" ? "Parts ajoutées (contrôle)" : "Quantité"}<input aria-label="Quantité" inputMode="decimal" className={inputClass} value={form.quantity} onChange={e => set({ quantity: e.target.value })} /></label>}
+        {needsQuantity(t) && t !== "corporate_action" && !amountOnly && <label className="space-y-1 text-xs text-muted-foreground">{t === "split" ? "Parts ajoutées (contrôle)" : "Quantité"}<input aria-label="Quantité" inputMode="decimal" className={inputClass} value={form.quantity} onChange={e => set({ quantity: e.target.value })} /></label>}
         {t === "split" && <label className="space-y-1 text-xs text-muted-foreground">Ratio (1 → N)<input inputMode="decimal" className={inputClass} value={form.splitRatio} onChange={e => set({ splitRatio: e.target.value })} /></label>}
-        {needsPrice(t) && <label className="space-y-1 text-xs text-muted-foreground">Prix d’exécution (facultatif)<input inputMode="decimal" className={inputClass} value={form.price} onChange={e => set({ price: e.target.value })} /></label>}
+        {needsPrice(t) && !amountOnly && <label className="space-y-1 text-xs text-muted-foreground">Prix d’exécution (facultatif)<input inputMode="decimal" className={inputClass} value={form.price} onChange={e => set({ price: e.target.value })} /></label>}
         {hasCash(t) && <>
           <label className="space-y-1 text-xs text-muted-foreground">Montant brut (€)<input aria-label="Montant brut (€)" inputMode="decimal" className={inputClass} value={form.gross} onChange={e => set({ gross: e.target.value })} /></label>
           {t !== "fee" && t !== "tax" && <label className="space-y-1 text-xs text-muted-foreground">Frais (€)<input inputMode="decimal" className={inputClass} value={form.fees} onChange={e => set({ fees: e.target.value })} /></label>}
@@ -63,7 +64,7 @@ export function ManualOperations({ data, expected, onSaved }: { data: CompleteBa
         <h4 className="font-medium">Récapitulatif et conséquences</h4>
         <ul className="space-y-1">
           <li>{form.accountId.toUpperCase()} · {t === "corporate_action" ? "Opération sur titres" : operationLabels[t]} · {form.date || "date manquante"}{draft.event?.instrumentName ? ` · ${draft.event.instrumentName} (${draft.event.isin})` : ""}</li>
-          <li>Espèces : {draft.cash >= 0 ? "+" : ""}{money(draft.cash)}{t === "deposit" || t === "withdrawal" ? " · apport/retrait externe, neutralisé dans la performance" : t === "buy" ? " · converties en titres, sans hausse artificielle du patrimoine" : ""}</li>
+          <li>Espèces : {draft.cash >= 0 ? "+" : ""}{money(draft.cash)}{t === "deposit" || t === "withdrawal" ? " · apport/retrait externe, neutralisé dans la performance" : t === "buy" ? " · affectées au support, sans hausse artificielle du patrimoine" : t === "sell" ? " · rachat vers les liquidités du même compte, sans retrait externe" : ""}</li>
           {draft.heldBefore !== null && <li>Quantité reconstituée à cette date : {draft.heldBefore} → {draft.heldAfter}</li>}
           <li className="text-muted-foreground">{editing && !data.ledger.events.find(e => e.id === editing)?.source.positionApplied ? "Correction d’une ancienne saisie : positions conservées, rapprochement nécessaire." : "Les achats, ventes et splits confirmés ajustent uniquement la quantité de la position référencée ; aucune position historique n’est créée."} Objectifs et cours inchangés ; historique recalculé depuis le {form.date || "…"}.</li>
         </ul>

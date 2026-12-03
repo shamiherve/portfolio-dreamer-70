@@ -11,11 +11,13 @@ import { eur } from "@/lib/rebalance";
 import { field } from "./shared";
 import { QuoteStatusPanel } from "./quote-status";
 import { useFinancialRegistry } from "@/lib/use-financial-registry";
-import { visibleAccounts, registryLines, latestValuation } from "@/lib/financial-registry";
+import { visibleAccounts, latestValuation } from "@/lib/financial-registry";
 import { identityIssues } from "@/lib/business-guards";
 import { Link } from "@tanstack/react-router";
 import { useLocalRecord } from "@/lib/use-local-record";
 import { LEDGER_KEY, emptyLedger, ledgerSchema } from "@/lib/ledger";
+import { buildWealthSnapshot } from "@/lib/wealth-snapshot";
+import { AccountValues } from "./account-values";
 
 const ts = (s: string | null | undefined) => s ? new Date(s).toLocaleString("fr-FR", { timeZone: "Europe/Paris" }) : "—";
 const META = { verified: "Vérifié", corrected: "Corrigé automatiquement", manual: "Vérification manuelle requise", none: "Aucune donnée de marché" } as const;
@@ -23,7 +25,7 @@ const QS = { ok: "À jour", stale: "Cours ancien", review: "Variation à confirm
 const PROV = { yahoo: "Yahoo Finance", manual: "Saisie manuelle", none: "Aucune", euronext: "Euronext" } as const;
 const tone = (s: string) => s === "verified" || s === "ok" ? "text-success" : s === "corrected" || s === "stale" || s === "review" || s === "manual" ? "text-warning" : s === "error" ? "text-destructive" : "text-muted-foreground";
 
-interface Row { id: string; name: string; isin: string; ticker: string; exchange: string; account: string; currency: string; price: number | null; value: number; provider: string; updated: string | null; meta: keyof typeof META; quote: keyof typeof QS; h?: Holding }
+interface Row { id: string; name: string; isin: string; ticker: string; exchange: string; account: string; currency: string; price: number | null; value: number | null; provider: string; updated: string | null; meta: keyof typeof META; quote: keyof typeof QS; h?: Holding }
 
 export function InstrumentsControl() {
   const { portfolio, hydrated } = usePortfolio();
@@ -31,17 +33,18 @@ export function InstrumentsControl() {
   const { registry, ready: rr, error: re } = useFinancialRegistry();
   const ledger = useLocalRecord(LEDGER_KEY, emptyLedger, raw => ledgerSchema.parse(raw), "Grand livre illisible.");
   const market = useMarket(wealth, wh && !error, commit);
+  const snapshot = useMemo(() => buildWealthSnapshot(portfolio, wealth, registry, ledger.value, new Date().toISOString().slice(0, 10)), [portfolio, wealth, registry, ledger.value]);
   const [filters, setFilters] = useState({ account: "", exchange: "", provider: "", status: "" });
   const [sort, setSort] = useState<keyof Row>("name");
   const [symbolDraft, setSymbolDraft] = useState<Record<string, string>>({});
   const accName = (id: string) => visibleAccounts(registry, wealth).find(a => a.id === id)?.name ?? wealth.accounts.find(a => a.id === id)?.name ?? id;
   const rows: Row[] = useMemo(() => [
-    ...portfolio.positions.map(p => ({ id: `etf:${p.id}`, name: p.name, isin: p.isin, ticker: "", exchange: "Euronext Paris", account: accName("pea"), currency: "EUR", price: p.price, value: p.quantity * (p.price ?? 0), provider: p.priceSource === "euronext" ? PROV.euronext : PROV.manual, updated: p.quoteUpdatedAt ?? p.priceDate, meta: "verified" as const, quote: (p.priceSource === "euronext" ? "ok" : "manual") as Row["quote"] })),
+    ...portfolio.positions.map(p => ({ id: `etf:${p.id}`, name: p.name, isin: p.isin, ticker: "", exchange: "Euronext Paris", account: accName("pea"), currency: "EUR", price: p.price, value: snapshot.lines.find(l => l.id === `etf:${p.id}`)?.value ?? (p.quantity > 0 && p.price === null ? null : 0), provider: p.priceSource === "euronext" ? PROV.euronext : PROV.manual, updated: p.quoteUpdatedAt ?? p.priceDate, meta: "verified" as const, quote: (p.priceSource === "euronext" ? "ok" : "manual") as Row["quote"] })),
     // Same rule as Gestion: an envelope placeholder (outside PEA/CTO) with no value is a target slot, not a held instrument.
-    ...wealth.holdings.filter(h => h.accountId === "pea" || h.accountId === "cto" || holdingValue(h) > 0).map(h => { const m = marketOf(h); return { id: h.id, name: h.name, isin: h.isin, ticker: h.ticker, exchange: h.exchange, account: accName(h.accountId), currency: h.currency, price: h.kind === "value" ? null : h.price, value: holdingValue(h), provider: h.kind === "value" ? PROV.manual : m.priceMode === "manual" ? PROV.manual : PROV[m.provider], updated: m.quote?.timestamp ?? h.priceDate, meta: m.status, quote: m.quoteStatus, h }; }),
-    ...registry.instruments.filter(i => !i.legacyRef).map(i => { const v = latestValuation(registry, i.id, new Date().toISOString().slice(0, 10)); const line = registryLines(registry, wealth, new Date().toISOString().slice(0, 10), ledger.value.events).find(l => l.instrument.id === i.id); const included = Boolean(line); return { id: i.id, name: i.name, isin: i.isin, ticker: v?.quote?.symbol ?? i.ticker, exchange: v?.quote?.exchange ?? i.exchange, account: accName(i.accountId), currency: i.currency, price: v?.quote?.price ?? null, value: included ? line?.value ?? 0 : 0, provider: v?.origin === "quote" ? "Cours vérifié (Gestion)" : PROV.manual, updated: v?.date ?? null, meta: "manual" as const, quote: (v ? "manual" : "none") as Row["quote"] }; }),
-  ], [portfolio, wealth, registry, ledger.value]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!hydrated || !wh || !rr) return <p className="p-8">Chargement des données locales…</p>;
+    ...wealth.holdings.filter(h => h.accountId === "pea" || h.accountId === "cto" || holdingValue(h) > 0).map(h => { const m = marketOf(h); const line = snapshot.lines.find(l => l.id === `w:${h.id}`); return { id: h.id, name: h.name, isin: h.isin, ticker: h.ticker, exchange: h.exchange, account: accName(h.accountId), currency: h.currency, price: h.kind === "value" ? null : h.price, value: line?.value ?? null, provider: h.kind === "value" ? PROV.manual : m.priceMode === "manual" ? PROV.manual : PROV[m.provider], updated: m.quote?.timestamp ?? h.priceDate, meta: m.status, quote: m.quoteStatus, h }; }),
+    ...registry.instruments.filter(i => !i.legacyRef).map(i => { const v = latestValuation(registry, i.id, new Date().toISOString().slice(0, 10)); const line = snapshot.lines.find(l => l.id === i.id); return { id: i.id, name: i.name, isin: i.isin, ticker: v?.quote?.symbol ?? i.ticker, exchange: v?.quote?.exchange ?? i.exchange, account: accName(i.accountId), currency: i.currency, price: v?.quote?.price ?? null, value: line?.value ?? null, provider: v?.origin === "quote" ? "Cours vérifié (Gestion)" : PROV.manual, updated: line?.date ?? null, meta: "manual" as const, quote: (v || line?.date ? "manual" : "none") as Row["quote"] }; }),
+  ], [portfolio, wealth, registry, ledger.value, snapshot]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!hydrated || !wh || !rr || !ledger.ready) return <p className="p-8">Chargement des données locales…</p>;
   const shown = rows.filter(r => (!filters.account || r.account === filters.account) && (!filters.exchange || r.exchange === filters.exchange) && (!filters.provider || r.provider === filters.provider) && (!filters.status || META[r.meta] === filters.status || QS[r.quote] === filters.status))
     .sort((a, b) => String(a[sort] ?? "").localeCompare(String(b[sort] ?? ""), "fr", { numeric: true }));
   const opts = (k: keyof Row) => [...new Set(rows.map(r => String(r[k])).filter(Boolean))];
@@ -53,6 +56,7 @@ export function InstrumentsControl() {
     {(error || re) && <p role="alert" className="text-sm text-destructive">{error ?? re}</p>}
     {identityIssues(portfolio, wealth, registry).map(i => <p role="alert" className="text-sm text-warning" key={i}>Identité dupliquée à vérifier : {i}. Aucune fusion appliquée.</p>)}
     <QuoteStatusPanel portfolio={portfolio} wealth={wealth} onRefresh={() => void market.refresh()} busy={market.busy !== null} message={market.message} />
+    {!(error || re || ledger.error) && <AccountValues snapshot={snapshot} />}
 
     <section className="space-y-3"><h2 className="text-lg font-semibold">Instruments et cours</h2>
       <div className="grid gap-2 sm:grid-cols-4">
@@ -65,7 +69,7 @@ export function InstrumentsControl() {
           <td className="px-2 py-2">{r.name}</td><td className="px-2 py-2 font-mono text-xs">{r.isin || "—"}</td><td className="px-2 py-2 font-mono text-xs">{r.ticker || "—"}</td>
           <td className="px-2 py-2">{r.exchange || "—"}</td><td className="px-2 py-2">{r.account}</td><td className="px-2 py-2">{r.h?.kind === "value" ? "EUR" : r.currency}</td>
           <td className="px-2 py-2 font-mono">{r.price !== null ? `${r.price.toLocaleString("fr-FR", { maximumFractionDigits: 4 })} ${r.currency}` : "—"}</td>
-          <td className="px-2 py-2 font-mono">{eur(r.value)}</td><td className="px-2 py-2">{r.provider}</td><td className="px-2 py-2 text-xs">{ts(r.updated)}</td>
+          <td className="px-2 py-2 font-mono">{r.value === null ? "Non renseignée / indisponible" : eur(r.value)}</td><td className="px-2 py-2">{r.provider}</td><td className="px-2 py-2 text-xs">{ts(r.updated)}</td>
           <td className={`px-2 py-2 text-xs ${tone(r.quote)}`}>{QS[r.quote]}</td>
           <td className="px-2 py-2">{r.h && r.h.kind === "quantity" && <Button size="icon" variant="ghost" aria-label={`Actualiser ${r.name}`} disabled={market.busy !== null} onClick={() => void market.refresh([r.id])}><RefreshCw className={market.busy === r.h.id ? "animate-spin" : ""} /></Button>}</td>
         </tr>)}</tbody>

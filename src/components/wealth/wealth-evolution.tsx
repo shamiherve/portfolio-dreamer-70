@@ -15,7 +15,7 @@ import { periodGain, periodMwr, totalGain, signedEur, signedPct, tone } from "@/
 import { ISIN_PATTERN, knownListings } from "@/lib/instrument-mapping";
 import { BENCHMARKS, BENCHMARK_CACHE_HOURS, BENCHMARK_KEY, compareToBenchmarks, registryWindow, type BenchmarkId } from "@/lib/benchmarks";
 import { useFinancialRegistry } from "@/lib/use-financial-registry";
-import { registryHistory } from "@/lib/financial-registry";
+import { buildAccountHistory } from "@/lib/wealth-snapshot";
 import { CONFIRMED_HISTORY_SYMBOLS, alignSplits, ledgerSplits, buildMoves, finalQuantities, dayBreakdown, PERIODS, reconstruct, SNAPSHOTS_KEY, snapshotsSchema, toEur, upsertSnapshot, windowPerformance, windowStart, type PeriodId, type PricePoint, type Snapshots } from "@/lib/performance";
 
 type Key = "global" | "pea" | "cto";
@@ -142,10 +142,10 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
       if (k !== "global" && !series[k].some(p => p.date >= start && p.value !== null && p.value !== 0)) return { unavailable: true as const };
       return compareToBenchmarks(series[k], perf[k], start, hist, targetIds);
     }
-    const w = registryWindow(registryHistory(registry, activeTarget.slice(4)), start);
+    const w = registryWindow(buildAccountHistory(registry, activeTarget.slice(4), events ?? []), start);
     if (!w || w.points.length < 2) return { unavailable: true as const };
     return compareToBenchmarks(w.points, w.perf, w.baseDate, hist, targetIds, w.baseDate);
-  }, [compare, series, start, perf, bench, activeTarget, targetIds.join(), registry]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [compare, series, start, perf, bench, activeTarget, targetIds.join(), registry, events]); // eslint-disable-line react-hooks/exhaustive-deps
   const cmp = comparison && "rows" in comparison ? comparison : null;
   const targetLabel = targets.find(t => t.id === activeTarget)?.label ?? "Global";
 
