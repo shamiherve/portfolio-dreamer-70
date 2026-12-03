@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { AlertTriangle, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -20,13 +20,14 @@ import { avSeries, combineWithAv } from "@/lib/av-series";
 import { CONFIRMED_HISTORY_SYMBOLS, alignSplits, ledgerSplits, buildMoves, finalQuantities, dayBreakdown, PERIODS, reconstruct, SNAPSHOTS_KEY, snapshotsSchema, toEur, upsertSnapshot, windowPerformance, windowStart, type PeriodId, type PricePoint, type Snapshots } from "@/lib/performance";
 
 type Key = "global" | "pea" | "cto" | "av" | "all";
+// Display order and labels only; every series keeps its existing calculation.
 const SERIES: { id: Key; label: string; color: string }[] = [
-  { id: "global", label: "Global (PEA + CTO)", color: "var(--chart-1)" },
+  { id: "all", label: "Global (PEA + CTO + AV)", color: "var(--chart-5)" },
+  { id: "global", label: "PEA + CTO", color: "var(--chart-1)" },
   { id: "pea", label: "PEA", color: "var(--chart-4)" },
   { id: "cto", label: "CTO", color: "var(--chart-3)" },
   // Added series (display only): existing PEA/CTO/Global stay computed exactly as before.
   { id: "av", label: "Assurance-vie", color: "var(--chart-2)" },
-  { id: "all", label: "Global (PEA + CTO + AV)", color: "var(--chart-5)" },
 ];
 const ORIGINAL: Key[] = ["global", "pea", "cto"];
 const today = () => new Date().toISOString().slice(0, 10);
@@ -35,6 +36,7 @@ const pct = (n: number | null) => n === null ? "—" : `${n >= 0 ? "+" : ""}${(n
 
 export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; wealth: Wealth }) {
   const [shown, setShown] = useState<Key[]>(["global"]);
+  const shownTouched = useRef(false);
   const [mode, setMode] = useState<"value" | "perf">("value");
   const [period, setPeriod] = useState<PeriodId>("all");
   const [data, setData] = useState<{ checks: HistoryCheck[]; fx: Record<string, PricePoint[]>; fxIssues: string[]; at: string } | null>(null);
@@ -123,6 +125,8 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
   const ext = useMemo(() => series && av ? { ...series, av, all: combineWithAv(series.global, av) } : null, [series, av]);
   const hasAv = Boolean(av?.some(p => p.opened));
   const visibleSeries = SERIES.filter(s => hasAv || ORIGINAL.includes(s.id));
+  // Default view: Global (PEA + CTO + AV) as soon as the contract has data, otherwise PEA + CTO.
+  useEffect(() => { if (!shownTouched.current) setShown(hasAv ? ["all"] : ["global"]); }, [hasAv]);
   const start = series ? windowStart(period, series.global) : null;
   const perf = useMemo(() => ext && start ? { global: windowPerformance(ext.global, start), pea: windowPerformance(ext.pea, start), cto: windowPerformance(ext.cto, start), av: windowPerformance(ext.av, start), all: windowPerformance(ext.all, start) } : null, [ext, start]);
   const allPerf = useMemo(() => series ? { global: windowPerformance(series.global, series.global[0]!.date), pea: windowPerformance(series.pea, series.pea[0]!.date), cto: windowPerformance(series.cto, series.cto[0]!.date) } : null, [series]);
@@ -139,7 +143,7 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
   }
   useEffect(() => { if (compare) void loadBench(); }, [compare, firstDate]); // eslint-disable-line react-hooks/exhaustive-deps
   // Comparison targets: consolidated portfolio, PEA, CTO, then every account created in Gestion (none invented).
-  const targets = useMemo(() => [{ id: "global", label: "Global (PEA + CTO)" }, { id: "pea", label: "PEA" }, { id: "cto", label: "CTO" }, ...registry.accounts.filter(a => !a.legacyId).map(a => ({ id: `reg:${a.id}`, label: a.name }))], [registry.accounts]);
+  const targets = useMemo(() => [{ id: "global", label: "PEA + CTO" }, { id: "pea", label: "PEA" }, { id: "cto", label: "CTO" }, ...registry.accounts.filter(a => !a.legacyId).map(a => ({ id: `reg:${a.id}`, label: a.name }))], [registry.accounts]);
   const activeTarget = targets.some(t => t.id === target) ? target : "global";
   const targetIds: BenchmarkId[] = activeTarget === "global" ? benchShown : [byAccount[activeTarget] ?? "world"];
   const comparison = useMemo(() => {
@@ -210,7 +214,7 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
     return out;
   }, [moves, portfolio.positions, wealth.holdings, names]);
 
-  const toggle = (k: Key) => setShown(s => s.includes(k) ? (s.length > 1 ? s.filter(x => x !== k) : s) : [...s, k]);
+  const toggle = (k: Key) => { shownTouched.current = true; setShown(s => s.includes(k) ? (s.length > 1 ? s.filter(x => x !== k) : s) : [...s, k]); };
   const last = series?.global.at(-1);
   const lastFresh = series ? [...series.global].reverse().find(p => p.value !== null && p.carried.length === 0) : undefined;
   const summary = (k: Key) => {
