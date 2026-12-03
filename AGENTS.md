@@ -33,5 +33,4 @@
 - Enforce frozen allocation/ETF targets at ordinary write boundaries and show them read-only; full restoration retains its explicit validated scope. Use the shared financial summary for current positions plus documented cash and separate new-support valuations, never changing the allocation denominator.
 - Index comparison (src/lib/benchmarks.ts) is display-only: accumulating EUR ETF closes rebased to 100 against the existing windowed TWR of Global, each PEA/CTO series or a registry account (its valuation index), one independent reference per account; settings/cache in their own local key, never valued, backed up or fed into allocation.
 - Use wealth-snapshot for totals/history; preserve score inputs and PEA/CTO pricing.
-- Manual ledger corrections append before/after copies to the optional, append-only `ledger.journal` in the same atomic write; imported events stay immutable, and journal-less backups remain valid.
-- `interest` events (manual supports outside PEA/CTO only) raise the support value after its latest valuation, never contract cash nor external flows; imports never infer them, so PEA/CTO reconstruction is unchanged.
+- Manual corrections append before/after copies to optional append-only `ledger.journal` atomically; `interest` (manual non-PEA/CTO supports) raises support value only, never cash or external flow.
