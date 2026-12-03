@@ -224,4 +224,20 @@ export function valuationFromQuote(i: FinancialInstrument, result: MarketResult,
   return valuationSchema.parse({ id, instrumentId: i.id, accountId: i.accountId, date: q.timestamp.slice(0, 10), value: Math.round(i.quantity * q.price / rate * 100) / 100,
     at: now, comment: "Cours vérifié", supersedes: null, origin: "quote", externalFlow: null,
     quote: { price: q.price, currency: q.currency, symbol: result.resolution.symbol ?? "", exchange: identity.exchange, fxRate: 1 / rate, fxDate: fx?.date ?? q.timestamp.slice(0, 10) } });
+}/**
+ * Real allocation view: adds the current value of each active registry support whose account is linked to an
+ * allocation envelope (e.g. Linxea Spirit 2 → AV) as an in-memory value line of that envelope and the support's class.
+ * Targets, mapping and engines are unchanged; the support value already contains attributed flows, so cash is never
+ * added again. If the envelope also holds its own valued positions, nothing is added (possible double counting is
+ * reported instead). Never persisted.
+ */
+export function withLinkedSupports(r: FinancialRegistry, w: Wealth, date: string, events: readonly FlowEvent[] = []): Wealth {
+  const overlapping = new Set(envelopeLinks(r, w, date, events).filter(e => e.overlap).map(e => e.envelope.id));
+  const extra = registryLines(r, w, date, events).flatMap(l => {
+    const env = r.accounts.find(a => a.id === l.instrument.accountId)?.targetAccountId;
+    const cls = l.instrument.classId;
+    if (!env || overlapping.has(env) || !w.accounts.some(a => a.id === env) || !cls || !w.classes.some(c => c.id === cls) || !l.value) return [];
+    return [{ id: `reg:${l.instrument.id}`, name: l.instrument.name, isin: l.instrument.isin, ticker: l.instrument.ticker, exchange: l.instrument.exchange, accountId: env, classId: cls, kind: "value" as const, currency: "EUR", quantity: 0, price: null, fxRate: 1, fractional: false, value: l.value, priceDate: l.valuation?.date ?? (l.flows.length ? l.flows.reduce((m, e) => e.operationDate > m ? e.operationDate : m, "") : null) }];
+  });
+  return extra.length ? { ...w, holdings: [...w.holdings, ...extra] } : w;
 }

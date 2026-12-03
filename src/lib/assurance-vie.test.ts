@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { initialPortfolio, PORTFOLIO_KEY } from "./portfolio";
 import { initialWealth, WEALTH_KEY, analyse } from "./wealth";
 import { emptyLedger, LEDGER_KEY, eventSchema, type LedgerEvent } from "./ledger";
-import { REGISTRY_KEY, emptyRegistry, saveAccount, saveInstrument, appendValuation, registryTotal, supportValue, envelopeLinks, visibleAccounts, deletionBlockers, deleteAccount, deleteInstrument, registrySchema, type FinancialAccount, type FinancialInstrument } from "./financial-registry";
+import { REGISTRY_KEY, emptyRegistry, saveAccount, saveInstrument, appendValuation, registryTotal, supportValue, envelopeLinks, withLinkedSupports, visibleAccounts, deletionBlockers, deleteAccount, deleteInstrument, registrySchema, type FinancialAccount, type FinancialInstrument } from "./financial-registry";
 import { financialSummary } from "./financial-summary";
 import { writeRegistry } from "./financial-storage";
 import { snapshot } from "./local-transaction";
@@ -43,6 +43,26 @@ describe("Assurance-vie : Linxea rattaché à l'enveloppe AV", () => {
     expect(financialSummary(p, w, reg(), { ...emptyLedger(), events: [ev("d1", "deposit", "2026-12-02", 1000)] }, "2026-12-03").allocationValue).toBe(analyse(p, w).total);
   });
 });
+describe("Allocation réelle : Linxea compté une seule fois dans AV et Fonds & obligations", () => {
+  it("500 € versés augmentent AV et la classe obligataire de 500 €, une seule fois, sans changer les cibles", () => {
+    const w = initialWealth(), p = initialPortfolio(), events = [ev("d1", "deposit", "2026-12-02", 500)];
+    const before = analyse(p, w), after = analyse(p, withLinkedSupports(reg(), w, "2026-12-03", events));
+    expect(after.total).toBeCloseTo(before.total + 500, 6);
+    const av = (x: typeof before) => x.accountRows.find(r => r.id === "av")!;
+    const bonds = (x: typeof before) => x.classRows.find(r => r.id === "bonds")!;
+    expect(av(after).value).toBeCloseTo(av(before).value + 500, 6);
+    expect(bonds(after).value).toBeCloseTo(bonds(before).value + 500, 6);
+    expect(av(after).target).toBe(10);
+    expect(after.accountRows.reduce((s, r) => s + r.value, 0)).toBeCloseTo(after.total, 6);
+  });
+  it("rien n'est ajouté si l'enveloppe a déjà une valeur propre (double comptage possible)", () => {
+    const w = initialWealth(); const h = w.holdings.find(x => x.accountId === "av");
+    const w2 = h ? { ...w, holdings: w.holdings.map(x => x.id === h.id ? { ...x, kind: "value" as const, value: 200 } : x) } : w;
+    if (!h) return;
+    expect(withLinkedSupports(reg(), w2, "2026-12-03", [ev("d1", "deposit", "2026-12-02", 500)])).toBe(w2);
+  });
+});
+
 describe("Suppression sécurisée", () => {
   it("supprime un instrument puis un compte sans dépendance", () => {
     let r = deleteInstrument(reg(), fonds.id, []); expect(r.instruments).toHaveLength(0);

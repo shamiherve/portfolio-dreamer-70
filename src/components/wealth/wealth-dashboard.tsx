@@ -9,7 +9,7 @@ import { useMarket } from "@/lib/use-market";
 import { QuoteStatusPanel } from "./quote-status";
 import { WealthEvolution } from "./wealth-evolution";
 import { AdditionalFinancial } from "./additional-financial";
-import { envelopeLinks } from "@/lib/financial-registry";
+import { withLinkedSupports } from "@/lib/financial-registry";
 import { useFinancialRegistry } from "@/lib/use-financial-registry";
 import { useLocalRecord } from "@/lib/use-local-record";
 import { LEDGER_KEY, emptyLedger, ledgerSchema } from "@/lib/ledger";
@@ -28,20 +28,21 @@ export function WealthDashboard() {
   const { wealth, hydrated: wh, error: we, commit: wcommit } = useWealth();
   const market = useMarket(wealth, wh && !we, wcommit);
   const quotes = useQuotes(hydrated, Boolean(error), commit);
-  const a = useMemo(() => analyse(portfolio, wealth), [portfolio, wealth]);
   const fin = useFinancialRegistry();
   const ledger = useLocalRecord(LEDGER_KEY, emptyLedger, raw => ledgerSchema.parse(raw), "Grand livre illisible.");
-  // Display-only: real accounts linked to an envelope; the frozen allocation value and percentages are unchanged.
-  const linked = useMemo(() => fin.ready && !fin.error && ledger.ready && !ledger.error ? envelopeLinks(fin.registry, wealth, new Date().toISOString().slice(0, 10), ledger.value.events) : [], [fin.ready, fin.error, fin.registry, ledger.ready, ledger.error, ledger.value, wealth]);
+  const rawWealth = wealth;
+  // Real allocation: supports of linked accounts (e.g. Linxea → AV) count once, in memory only; saved data and targets are untouched.
+  const realWealth = useMemo(() => fin.ready && !fin.error && ledger.ready && !ledger.error ? withLinkedSupports(fin.registry, rawWealth, new Date().toISOString().slice(0, 10), ledger.value.events) : rawWealth, [fin.ready, fin.error, fin.registry, ledger.ready, ledger.error, ledger.value, rawWealth]);
+  const a = useMemo(() => analyse(portfolio, realWealth), [portfolio, realWealth]);
   const [mode, setMode] = useState<"amount" | "target">("amount");
   const [amount, setAmount] = useState("1000");
   const [account, setAccount] = useState(ETF_ACCOUNT);
   const amt = Math.max(0, Number(amount.replace(",", ".")) || 0);
   const single = mode === "amount" && account !== ALL_ACCOUNTS;
-  const sim = useMemo(() => single ? simulateContribution(portfolio, wealth, amt, account) : null, [single, portfolio, wealth, amt, account]);
-  const allSim = useMemo(() => mode === "amount" && account === ALL_ACCOUNTS ? optimizeAllAccounts(portfolio, wealth, amt) : null, [mode, account, portfolio, wealth, amt]);
-  const targetPlan = useMemo(() => mode === "target" ? minimalToTargets(portfolio, wealth) : null, [mode, portfolio, wealth]);
-  const best = useMemo(() => single ? bestAccount(portfolio, wealth, amt) : null, [single, portfolio, wealth, amt]);
+  const sim = useMemo(() => single ? simulateContribution(portfolio, realWealth, amt, account) : null, [single, portfolio, realWealth, amt, account]);
+  const allSim = useMemo(() => mode === "amount" && account === ALL_ACCOUNTS ? optimizeAllAccounts(portfolio, realWealth, amt) : null, [mode, account, portfolio, realWealth, amt]);
+  const targetPlan = useMemo(() => mode === "target" ? minimalToTargets(portfolio, realWealth) : null, [mode, portfolio, realWealth]);
+  const best = useMemo(() => single ? bestAccount(portfolio, realWealth, amt) : null, [single, portfolio, realWealth, amt]);
   const etfPart = single ? (sim?.split.find(s => s.classId === ETF_CLASS)?.value ?? 0) : (allSim?.byClass.find(c => c.id === ETF_CLASS)?.value ?? 0);
   const etfPlan = useMemo(() => { try { return mode === "amount" && amt > 0 && etfPart > 0 ? wholeUnitProposal(portfolio.positions, etfPart, "budget") : null; } catch { return null; } }, [mode, amt, portfolio.positions, etfPart]);
   if (!hydrated || !wh) return <p className="p-8">Chargement des données locales…</p>;
@@ -70,7 +71,7 @@ export function WealthDashboard() {
       <Stat label="Score d’équilibre global" value={scoreText(a.score)} hint={a.score === null ? "Portefeuille vide" : scoreLabel(a.score)} />
       <Stat label="Écart global (classes)" value={`${overall.toFixed(1)} pp`} hint="½ Σ |écart| par classe" />
       <Stat label="Scores détaillés" value={`${scoreText(a.classScore)} · ${scoreText(a.accountScore)}`} hint="Classes d’actifs · Comptes" />
-      {a.accountRows.map(r => { const l = linked.find(e => e.envelope.id === r.id); return <Stat key={r.id} label={r.name} value={eur(r.value)} hint={`${fmtPct(r.actual)} actuel · cible ${fmtPct(r.target)}`} extra={l && l.linked.length ? `Comptes rattachés : ${l.linked.map(x => `${x.account.name} ${eur(x.value)}`).join(", ")} — suivi réel, hors calcul d’allocation figé` : undefined} />; })}
+      {a.accountRows.map(r => <Stat key={r.id} label={r.name} value={eur(r.value)} hint={`${fmtPct(r.actual)} actuel · cible ${fmtPct(r.target)}`} />)}
     </section>
     <WealthEvolution portfolio={portfolio} wealth={wealth} />
     <AdditionalFinancial wealth={wealth} />
