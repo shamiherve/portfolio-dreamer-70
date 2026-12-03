@@ -9,6 +9,7 @@ import { useMarket } from "@/lib/use-market";
 import { QuoteStatusPanel } from "./quote-status";
 import { WealthEvolution } from "./wealth-evolution";
 import { AdditionalFinancial } from "./additional-financial";
+import { FinancialHistory } from "./financial-history";
 import { UNINVESTED_CLASS } from "@/lib/financial-registry";
 import { buildWealthSnapshot } from "@/lib/wealth-snapshot";
 import { useFinancialRegistry } from "@/lib/use-financial-registry";
@@ -58,57 +59,60 @@ export function WealthDashboard() {
   const maxEur = all.length ? all.reduce((m, r) => Math.abs(r.diffEur) > Math.abs(m.diffEur) ? r : m) : null;
   const maxPp = all.length ? all.reduce((m, r) => Math.abs(r.diffPp) > Math.abs(m.diffPp) ? r : m) : null;
   const overall = frozen.total > 0 ? frozen.classRows.reduce((s, r) => s + Math.abs(r.diffPp), 0) / 2 : 0;
-  return <main className="mx-auto max-w-7xl space-y-10 px-4 py-8 sm:px-6">
-    <header className="flex flex-wrap items-end justify-between gap-4">
+  const gapRows = [...frozen.classRows].sort((x, y) => Math.abs(y.diffPp) - Math.abs(x.diffPp));
+  return <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
+    <header className="flex flex-wrap items-end justify-between gap-2">
       <div><p className="text-xs uppercase tracking-wide text-muted-foreground">Vue globale</p><h1 className="text-2xl font-semibold">Dashboard Patrimonial</h1></div>
-      <div className="text-right text-xs text-muted-foreground"><p>Dernière valorisation : {a.lastDate ? new Date(a.lastDate).toLocaleDateString("fr-FR") : "—"} · Cours ETF vérifiés : {ts(portfolio.quotesCheckedAt)}</p>
-        <Button size="sm" variant="ghost" onClick={() => void quotes.refresh()} disabled={quotes.loading}><RefreshCw className={quotes.loading ? "animate-spin" : ""} />Actualiser les cours ETF</Button>{quotes.status && <p>{quotes.status}</p>}</div>
+      <p className="text-xs text-muted-foreground">Dernière valorisation : {a.lastDate ? new Date(a.lastDate).toLocaleDateString("fr-FR") : "—"}</p>
     </header>
-    <QuoteStatusPanel portfolio={portfolio} wealth={wealth} busy={market.busy !== null || quotes.loading} message={[market.message, quotes.status].filter(Boolean).join(" ")} onRefresh={() => { void quotes.refresh(); void market.refresh(); }} />
     {(error || we || fin.error || ledger.error) && <p role="alert" className="text-sm text-destructive">{error ?? we ?? fin.error ?? ledger.error}</p>}
     {a.issues.length > 0 && <div role="alert" className="rounded-md border border-warning/50 bg-warning/10 p-3 text-sm"><p className="flex items-center gap-2 font-medium"><AlertTriangle className="size-4" />Cibles incohérentes — résultats à interpréter avec prudence</p><ul className="ml-6 list-disc">{a.issues.map(i => <li key={i}>{i}</li>)}</ul><Link to="/allocation" className="underline">Consulter les cibles figées</Link></div>}
-    {snapshot.issues.map(issue => <p key={issue} role="alert" className="text-sm text-warning">{issue}</p>)}
 
-    <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-      <Stat label="Valeur patrimoniale réelle" value={snapshot.total === null ? "Indisponible" : eur(snapshot.total)} />
-      <Stat label="Score d’équilibre global" value={scoreText(frozen.score)} hint={frozen.score === null ? "Portefeuille vide" : scoreLabel(frozen.score)} />
-      <Stat label="Écart global (classes)" value={`${overall.toFixed(1)} pp`} hint="½ Σ |écart| par classe" />
-      <Stat label="Scores détaillés" value={`${scoreText(frozen.classScore)} · ${scoreText(frozen.accountScore)}`} hint="Classes d’actifs · Comptes" />
-      {a.accountRows.map(r => <Stat key={r.id} label={r.name} value={snapshot.total === null ? `${eur(r.value)} connus` : eur(r.value)} hint={`${fmtPct(r.actual)} actuel · cible ${fmtPct(r.target)}`} />)}
+    <section aria-label="Synthèse" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="rounded-lg border border-primary/40 bg-surface p-4 sm:col-span-2"><p className="text-xs text-muted-foreground">Patrimoine total</p><p className="mt-1 font-mono text-3xl font-semibold">{snapshot.total === null ? "Indisponible" : eur(snapshot.total)}</p><p className="text-xs text-muted-foreground">Investi {eur(a.total - snapshot.cash)} · liquidités {eur(snapshot.cash)}</p></div>
+      <div className="rounded-lg border border-border bg-surface p-4 sm:col-span-2"><p className="text-xs text-muted-foreground">Score d’équilibre global</p><p className="mt-1 font-mono text-2xl">{scoreText(frozen.score)} <span className="text-sm font-sans text-muted-foreground">{frozen.score === null ? "Portefeuille vide" : scoreLabel(frozen.score)}</span></p>
+        <p className="text-xs text-muted-foreground">Classes {scoreText(frozen.classScore)} · Comptes {scoreText(frozen.accountScore)} · écart global {overall.toFixed(1)} pp</p>
+        <details className="mt-1 text-xs"><summary className="cursor-pointer font-medium">Comment ce score est-il calculé ?</summary><p className="mt-1 text-muted-foreground">Le score mesure l’écart entre l’allocation et les objectifs, par classe d’actifs et par compte. Écart global = ½ Σ |écart| par classe. Périmètre de référence figé : {eur(frozen.total)}.</p></details></div>
+      {a.accountRows.map(r => <Stat key={r.id} label={r.name} value={snapshot.total === null ? `${eur(r.value)} connus` : eur(r.value)} hint={`${fmtPct(r.actual)} actuel · objectif ${fmtPct(r.target)}`} />)}
     </section>
-    <p className="text-xs text-muted-foreground">Allocation réelle : supports et liquidités documentées. Scores, recommandations et simulations conservés sur leur périmètre de référence ({eur(frozen.total)}).</p>
+
     <WealthEvolution portfolio={portfolio} wealth={wealth} />
-    <AdditionalFinancial wealth={wealth} />
-    {causes.length > 0 && <p className="text-sm text-muted-foreground">Principales causes d’écart : {causes.map(c => `${c.name} (${fmtPp(c.diffPp)})`).join(" ; ")}.</p>}
 
-    <section className="space-y-3"><h2 className="text-lg font-semibold">Allocation</h2>
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Donut title="Actuel par classe" data={[...a.classRows.map(r => ({ name: r.name, value: r.value, pct: r.actual })), { name: "Liquidités non investies", value: snapshot.cash, pct: a.total > 0 ? snapshot.cash / a.total * 100 : 0 }]} />
-        <Donut title="Cible par classe" data={a.classRows.map(r => ({ name: r.name, value: r.targetValue, pct: r.target }))} />
-        <Donut title="Actuel par compte" data={a.accountRows.map(r => ({ name: r.name, value: r.value, pct: r.actual }))} />
-        <Donut title="Cible par compte" data={a.accountRows.map(r => ({ name: r.name, value: r.targetValue, pct: r.target }))} />
+    <section className="grid gap-4 lg:grid-cols-2">
+      <div className="space-y-2"><h2 className="text-lg font-semibold">Allocation actuelle</h2>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Donut title="Par classe" data={[...a.classRows.map(r => ({ name: r.name, value: r.value, pct: r.actual })), { name: "Liquidités non investies", value: snapshot.cash, pct: a.total > 0 ? snapshot.cash / a.total * 100 : 0 }]} />
+          <Donut title="Par compte" data={a.accountRows.map(r => ({ name: r.name, value: r.value, pct: r.actual }))} />
+        </div>
       </div>
-      {a.parents.map(p => <p key={p.id} className="text-sm"><strong>{p.name}</strong> (catégorie parente, non additionnée) : cible {fmtPct(p.target)} · actuel {fmtPct(p.actual)} · {eur(p.value)} = {p.children.map(c => name(c, wealth.classes)).join(" + ")}</p>)}
+      <div className="space-y-2"><div className="flex items-center justify-between"><h2 className="text-lg font-semibold">Écart aux objectifs</h2><Link to="/allocation" className="text-sm underline">Voir les objectifs</Link></div>
+        <ul className="divide-y divide-border rounded-lg border border-border bg-surface text-sm">{gapRows.map(r => <li key={r.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-3 py-2"><span className="min-w-0 truncate">{r.name}</span><span className={`font-mono font-medium ${sevClass[r.severity]}`}>{gapIcon(r.status)} {fmtPp(r.diffPp)} <span className="font-sans text-xs">{gapLabel[r.status]}</span></span></li>)}</ul>
+        <p className="text-sm text-muted-foreground">{under[0] ? `Rééquilibrage prioritaire par apport : ${under[0].name} (${eur(Math.abs(under[0].diffEur))} sous l’objectif).` : "Aucune classe en dessous de son objectif."}</p>
+      </div>
     </section>
 
-    <section className="space-y-3"><div className="flex items-center justify-between"><h2 className="text-lg font-semibold">Cible vs actuel — classes d’actifs</h2><Link to="/allocation" className="text-sm underline">Consulter les cibles</Link></div>
-      <AllocationTable label="Classe d’actifs" rows={a.classRows}>{r => { const c = wealth.classes.find(x => x.id === r.id); return c?.parent ? <span className="pl-4 before:mr-1 before:content-['↳']">{r.name}</span> : r.name; }}</AllocationTable>
-      {a.lines.filter(l => l.classId === UNINVESTED_CLASS).map(l => <p key={l.id} className="text-sm">{l.name} : <span className="font-mono">{eur(l.value)}</span> ({fmtPct(a.total > 0 ? l.value / a.total * 100 : 0)} du total) — sans classe d’actifs cible ; comptées dans le total et dans leur compte, pas dans les classes.</p>)}</section>
-    <section className="space-y-3"><h2 className="text-lg font-semibold">Cible vs actuel — comptes</h2><AllocationTable label="Compte" rows={a.accountRows} /></section>
-
-    <section className="space-y-3"><h2 className="text-lg font-semibold">Analyse & recommandations</h2>
-      <div className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-5">
-        <Mini label="Classe la plus sous-pondérée" v={under[0] ? `${under[0].name} (${eur(under[0].diffEur)})` : "Aucune"} />
-        <Mini label="Classe la plus surpondérée" v={over[0] ? `${over[0].name} (${fmtPp(over[0].diffPp)})` : "Aucune"} />
-        <Mini label="Compte le plus sous-pondéré" v={underAcc[0] ? `${underAcc[0].name} (${eur(underAcc[0].diffEur)})` : "Aucun"} />
-        <Mini label="Plus grand écart en €" v={maxEur && a.total > 0 ? `${maxEur.name} (${eur(maxEur.diffEur)})` : "—"} />
-        <Mini label="Plus grand écart en pp" v={maxPp && a.total > 0 ? `${maxPp.name} (${fmtPp(maxPp.diffPp)})` : "—"} />
-      </div>
-      <ul className="list-disc space-y-1 pl-5 text-sm">{recommendations(frozen).map(r => <li key={r}>{r}</li>)}</ul>
-      <p className="text-xs text-muted-foreground">Informations uniquement : aucune vente n’est jamais recommandée et aucun ordre n’est passé.</p>
-    </section>
-
-    <section className="space-y-4 rounded-lg border border-border bg-surface p-4"><h2 className="text-lg font-semibold">Simulateur d’apport</h2>
+    <div className="space-y-2">
+      <Fold title="Détail complet des objectifs et des écarts">
+        <div className="grid gap-4 sm:grid-cols-2"><Donut title="Objectif par classe" data={a.classRows.map(r => ({ name: r.name, value: r.targetValue, pct: r.target }))} /><Donut title="Objectif par compte" data={a.accountRows.map(r => ({ name: r.name, value: r.targetValue, pct: r.target }))} /></div>
+        {a.parents.map(p => <p key={p.id} className="text-sm"><strong>{p.name}</strong> (catégorie parente, non additionnée) : cible {fmtPct(p.target)} · actuel {fmtPct(p.actual)} · {eur(p.value)} = {p.children.map(c => name(c, wealth.classes)).join(" + ")}</p>)}
+        <h3 className="font-medium">Cible vs actuel — classes d’actifs</h3>
+        <AllocationTable label="Classe d’actifs" rows={a.classRows}>{r => { const c = wealth.classes.find(x => x.id === r.id); return c?.parent ? <span className="pl-4 before:mr-1 before:content-['↳']">{r.name}</span> : r.name; }}</AllocationTable>
+        {a.lines.filter(l => l.classId === UNINVESTED_CLASS).map(l => <p key={l.id} className="text-sm">{l.name} : <span className="font-mono">{eur(l.value)}</span> ({fmtPct(a.total > 0 ? l.value / a.total * 100 : 0)} du total) — sans classe d’actifs cible ; comptées dans le total et dans leur compte, pas dans les classes.</p>)}
+        <h3 className="font-medium">Cible vs actuel — comptes</h3><AllocationTable label="Compte" rows={a.accountRows} />
+      </Fold>
+      <Fold title="Recommandations détaillées de rééquilibrage">
+        {causes.length > 0 && <p className="text-sm text-muted-foreground">Principales causes d’écart : {causes.map(c => `${c.name} (${fmtPp(c.diffPp)})`).join(" ; ")}.</p>}
+        <div className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-5">
+          <Mini label="Classe la plus sous-pondérée" v={under[0] ? `${under[0].name} (${eur(under[0].diffEur)})` : "Aucune"} />
+          <Mini label="Classe la plus surpondérée" v={over[0] ? `${over[0].name} (${fmtPp(over[0].diffPp)})` : "Aucune"} />
+          <Mini label="Compte le plus sous-pondéré" v={underAcc[0] ? `${underAcc[0].name} (${eur(underAcc[0].diffEur)})` : "Aucun"} />
+          <Mini label="Plus grand écart en €" v={maxEur && a.total > 0 ? `${maxEur.name} (${eur(maxEur.diffEur)})` : "—"} />
+          <Mini label="Plus grand écart en pp" v={maxPp && a.total > 0 ? `${maxPp.name} (${fmtPp(maxPp.diffPp)})` : "—"} />
+        </div>
+        <ul className="list-disc space-y-1 pl-5 text-sm">{recommendations(frozen).map(r => <li key={r}>{r}</li>)}</ul>
+        <p className="text-xs text-muted-foreground">Informations uniquement : aucune vente n’est jamais recommandée et aucun ordre n’est passé.</p>
+      </Fold>
+      <Fold title="Simulateur d’apport">
       <div className="grid gap-3 sm:grid-cols-3">
         <label className="space-y-1 text-xs text-muted-foreground">Mode<select aria-label="Mode de simulation" className={field} value={mode} onChange={e => setMode(e.target.value as "amount" | "target")}><option value="amount">Simuler un apport</option><option value="target">Atteindre mes cibles</option></select></label>
         {mode === "amount" && <label className="space-y-1 text-xs text-muted-foreground">Montant (€)<input aria-label="Montant de l’apport" className={field} inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} /></label>}
@@ -135,8 +139,25 @@ export function WealthDashboard() {
 
       {mode === "target" && targetPlan && <TargetPlanView plan={targetPlan} wealth={wealth} positions={portfolio.positions} />}
       <p className="text-xs text-muted-foreground">Simulation uniquement, achats seulement : aucune transaction n’est exécutée ni enregistrée.</p>
-    </section>
+      </Fold>
+      <Fold title="Détail des comptes, supports et liquidités"><AdditionalFinancial wealth={wealth} showHistory={false} /></Fold>
+      <Fold title="Évolution des comptes ajoutés"><FinancialHistory registry={fin.registry} wealth={wealth} events={ledger.value.events} /></Fold>
+      <Fold title={`Qualité des données et cours manquants${snapshot.issues.length ? ` (${snapshot.issues.length} alerte${snapshot.issues.length > 1 ? "s" : ""})` : ""}`}>
+        {snapshot.issues.map(issue => <p key={issue} role="alert" className="text-sm text-warning">{issue}</p>)}
+        <QuoteStatusPanel portfolio={portfolio} wealth={wealth} busy={market.busy !== null || quotes.loading} message={[market.message, quotes.status].filter(Boolean).join(" ")} onRefresh={() => { void quotes.refresh(); void market.refresh(); }} />
+      </Fold>
+      <Fold title="Informations techniques et dernières actualisations">
+        <p className="text-sm">Dernière valorisation : {a.lastDate ? new Date(a.lastDate).toLocaleDateString("fr-FR") : "—"} · Cours ETF vérifiés : {ts(portfolio.quotesCheckedAt)}</p>
+        <Button size="sm" variant="outline" onClick={() => void quotes.refresh()} disabled={quotes.loading}><RefreshCw className={quotes.loading ? "animate-spin" : ""} />Actualiser les cours ETF</Button>{quotes.status && <p className="text-xs">{quotes.status}</p>}
+        <p className="text-xs text-muted-foreground">Allocation réelle : supports et liquidités documentées. Scores, recommandations et simulations conservés sur leur périmètre de référence ({eur(frozen.total)}).</p>
+      </Fold>
+    </div>
   </main>;
+}
+const gapLabel = { under: "En dessous de l’objectif", balanced: "Conforme à l’objectif", over: "Au-dessus de l’objectif" } as const;
+const gapIcon = (s: keyof typeof gapLabel) => s === "under" ? "▼" : s === "over" ? "▲" : "●";
+function Fold({ title, children }: { title: string; children: React.ReactNode }) {
+  return <details className="group rounded-lg border border-border bg-surface"><summary className="flex cursor-pointer items-center justify-between gap-2 px-4 py-3 font-medium"><span>{title}</span><span aria-hidden className="text-muted-foreground transition-transform group-open:rotate-90">›</span></summary><div className="space-y-4 border-t border-border p-4">{children}</div></details>;
 }
 function Stat({ label, value, hint, extra }: { label: string; value: string; hint?: string; extra?: string | undefined }) { return <div className="rounded-lg border border-border bg-surface p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 font-mono text-xl">{value}</p>{hint && <p className="text-xs text-muted-foreground">{hint}</p>}{extra && <p className="mt-1 text-xs font-medium text-foreground">{extra}</p>}</div>; }
 function Mini({ label, v }: { label: string; v: string }) { return <div className="rounded-md border border-border p-3"><p className="text-xs text-muted-foreground">{label}</p><p>{v}</p></div>; }
