@@ -13,6 +13,10 @@ import { useFinancialRegistry } from "@/lib/use-financial-registry";
 import { useLocalRecord } from "@/lib/use-local-record";
 import { LEDGER_KEY, emptyLedger, ledgerSchema } from "@/lib/ledger";
 import { buildWealthSnapshot } from "@/lib/wealth-snapshot";
+import { financialChanges, journalPositionEdit, type FieldChange } from "@/lib/financial-edit";
+import { FinancialEditConfirm } from "./financial-edit-confirm";
+
+const holdingLabels = { quantity: "Quantité", price: "Cours", fxRate: "Taux de change", value: "Valorisation (€)", priceDate: "Date du cours" } as const;
 
 const blank = (w: Wealth): Holding => ({ id: makeId(), name: "", isin: "", ticker: "", exchange: "", accountId: w.accounts.find(a => a.id === "cto")?.id ?? w.accounts[0]?.id ?? "cto", classId: w.classes.find(c => c.id === "stocks")?.id ?? w.classes[0]?.id ?? "stocks", kind: "quantity", currency: "EUR", quantity: 0, price: null, fxRate: 1, fractional: false, value: 0, priceDate: null });
 const num = (s: string) => s.trim() === "" ? NaN : Number(s.replace(",", "."));
@@ -30,9 +34,9 @@ function HoldingForm({ initial, wealth, onSave, onCancel }: { initial: Holding; 
       <L t="ISIN"><input className={field} value={d.isin} onChange={e => set({ isin: e.target.value.toUpperCase() })} /></L>
       <L t="Ticker"><input className={field} value={d.ticker} onChange={e => set({ ticker: e.target.value.toUpperCase() })} /></L>
       <L t="Place de cotation"><input className={field} value={d.exchange} onChange={e => set({ exchange: e.target.value })} /></L>
-      <L t="Compte"><select aria-label="Compte" className={field} value={d.accountId} onChange={e => set({ accountId: e.target.value })}>{wealth.accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></L>
-      <L t="Classe d’actifs"><select aria-label="Classe d’actifs" className={field} value={d.classId} onChange={e => set({ classId: e.target.value })}>{wealth.classes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></L>
-      <L t="Type"><select className={field} value={d.kind} onChange={e => set({ kind: e.target.value as Holding["kind"] })}><option value="quantity">Titres (quantité × cours)</option><option value="value">Valorisation en euros</option></select></L>
+      <L t="Compte"><select aria-label="Compte" className={field} disabled title="Non modifiable ici" value={d.accountId} onChange={e => set({ accountId: e.target.value })}>{wealth.accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></L>
+      <L t="Classe d’actifs"><select aria-label="Classe d’actifs" className={field} disabled title="Non modifiable ici" value={d.classId} onChange={e => set({ classId: e.target.value })}>{wealth.classes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></L>
+      <L t="Type"><select aria-label="Type" disabled title="Non modifiable ici" className={field} value={d.kind} onChange={e => set({ kind: e.target.value as Holding["kind"] })}><option value="quantity">Titres (quantité × cours)</option><option value="value">Valorisation en euros</option></select></L>
       {d.kind === "quantity" ? <>
         <L t="Devise"><input aria-label="Devise" className={field} maxLength={3} value={d.currency} onChange={e => { const c = e.target.value.toUpperCase(); set({ currency: c, fxRate: c === "EUR" ? 1 : d.fxRate }); }} /></L>
         <L t={`Quantité${d.fractional && account?.fractionalAllowed ? " (≤ 6 décimales)" : " (entière)"}`}><input aria-label="Quantité" className={field} type="number" min="0" step={d.fractional && account?.fractionalAllowed ? "0.000001" : "1"} value={Number.isNaN(d.quantity) ? "" : d.quantity} onChange={e => set({ quantity: num(e.target.value) })} /></L>
@@ -61,12 +65,16 @@ export function PositionsManager() {
   const lines = allLines.filter(l => l.source !== "etf");
   const total = snapshot.knownTotal;
   const n = (id: string, list: { id: string; name: string }[]) => list.find(x => x.id === id)?.name ?? id;
-  const save = (input: Holding) => { const before = wealth.holdings.find(x => x.id === input.id); const beforeMarket = before?.market; const manualEdit = beforeMarket && beforeMarket.priceMode === "auto" && before.kind === "quantity" && before.price !== input.price; const h = manualEdit && beforeMarket ? { ...input, market: { ...beforeMarket, priceMode: "manual" as const, quoteStatus: "manual" as const } } : input; try { commit(w => ({ ...w, holdings: w.holdings.some(x => x.id === h.id) ? w.holdings.map(x => x.id === h.id ? h : x) : [...w.holdings, h] })); setEditing(null); setMsg(manualEdit ? "Position enregistrée. Cours saisi à la main : la ligne passe en cours manuel (réactivable dans Contrôle des instruments)." : "Position enregistrée."); } catch (e) { setMsg(e instanceof Error ? e.message : "Enregistrement impossible."); } };
+  const [pending, setPending] = useState<{ h: Holding; changes: FieldChange[] } | null>(null);
+  const request = (raw: Holding) => { const before = wealth.holdings.find(x => x.id === raw.id); const input = before ? { ...raw, accountId: before.accountId, classId: before.classId, kind: before.kind } : raw; const changes = before ? financialChanges(before, input, holdingLabels) : []; if (changes.length) setPending({ h: input, changes }); else save(input); };
+  const confirmPending = () => { if (!pending) return; const { h, changes } = pending; setPending(null); if (save(h)) { try { journalPositionEdit(localStorage, `w:${h.id}`, h.name, changes); window.dispatchEvent(new Event("financial-registry-changed")); } catch { setMsg("Position enregistrée, mais l’inscription au journal a échoué."); } } };
+  const save = (input: Holding): boolean => { const before = wealth.holdings.find(x => x.id === input.id); const beforeMarket = before?.market; const manualEdit = beforeMarket && beforeMarket.priceMode === "auto" && before.kind === "quantity" && before.price !== input.price; const h = manualEdit && beforeMarket ? { ...input, market: { ...beforeMarket, priceMode: "manual" as const, quoteStatus: "manual" as const } } : input; try { commit(w => ({ ...w, holdings: w.holdings.some(x => x.id === h.id) ? w.holdings.map(x => x.id === h.id ? h : x) : [...w.holdings, h] })); setEditing(null); setMsg(manualEdit ? "Position enregistrée. Cours saisi à la main : la ligne passe en cours manuel (réactivable dans Contrôle des instruments)." : "Position enregistrée."); return true; } catch (e) { setMsg(e instanceof Error ? e.message : "Enregistrement impossible."); return false; } };
   return <main className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6">
     <header className="flex flex-wrap items-end justify-between gap-3"><div><p className="text-xs uppercase tracking-wide text-muted-foreground">Toutes enveloppes</p><h1 className="text-2xl font-semibold">Positions individuelles</h1></div>
       <Button size="sm" asChild><Link to="/gestion"><Plus />Gérer mes instruments</Link></Button></header>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-    {editing && <HoldingForm key={editing.id} initial={editing} wealth={wealth} onSave={save} onCancel={() => setEditing(null)} />}
+    {editing && !pending && <HoldingForm key={editing.id} initial={editing} wealth={wealth} onSave={request} onCancel={() => setEditing(null)} />}
+    {pending && <FinancialEditConfirm changes={pending.changes} onConfirm={confirmPending} onCancel={() => setPending(null)} />}
     {msg && <p className="text-sm text-muted-foreground" role="status">{msg}</p>}
     <div className="overflow-x-auto"><table className="w-full min-w-[860px] text-sm">
       <thead className="text-left text-xs text-muted-foreground"><tr className="border-b border-border">{["Nom", "ISIN / Ticker", "Compte", "Classe", "Quantité", "Cours", "Devise", "Mise à jour", "Valeur €", ""].map(h => <th key={h} className="px-2 py-2 font-medium">{h}</th>)}</tr></thead>
