@@ -9,6 +9,10 @@ import { useMarket } from "@/lib/use-market";
 import { QuoteStatusPanel } from "./quote-status";
 import { WealthEvolution } from "./wealth-evolution";
 import { AdditionalFinancial } from "./additional-financial";
+import { envelopeLinks } from "@/lib/financial-registry";
+import { useFinancialRegistry } from "@/lib/use-financial-registry";
+import { useLocalRecord } from "@/lib/use-local-record";
+import { LEDGER_KEY, emptyLedger, ledgerSchema } from "@/lib/ledger";
 import { analyse, bestAccount, recommendations, simulateContribution, ETF_ACCOUNT, ETF_CLASS, type Wealth } from "@/lib/wealth";
 import { ALL_ACCOUNTS, minimalToTargets, optimizeAllAccounts, type CellSplit } from "@/lib/contribution";
 import { wholeUnitProposal, scoreLabel } from "@/lib/whole-unit";
@@ -25,6 +29,10 @@ export function WealthDashboard() {
   const market = useMarket(wealth, wh && !we, wcommit);
   const quotes = useQuotes(hydrated, Boolean(error), commit);
   const a = useMemo(() => analyse(portfolio, wealth), [portfolio, wealth]);
+  const fin = useFinancialRegistry();
+  const ledger = useLocalRecord(LEDGER_KEY, emptyLedger, raw => ledgerSchema.parse(raw), "Grand livre illisible.");
+  // Display-only: real accounts linked to an envelope; the frozen allocation value and percentages are unchanged.
+  const linked = useMemo(() => fin.ready && !fin.error && ledger.ready && !ledger.error ? envelopeLinks(fin.registry, wealth, new Date().toISOString().slice(0, 10), ledger.value.events) : [], [fin.ready, fin.error, fin.registry, ledger.ready, ledger.error, ledger.value, wealth]);
   const [mode, setMode] = useState<"amount" | "target">("amount");
   const [amount, setAmount] = useState("1000");
   const [account, setAccount] = useState(ETF_ACCOUNT);
@@ -62,7 +70,7 @@ export function WealthDashboard() {
       <Stat label="Score d’équilibre global" value={scoreText(a.score)} hint={a.score === null ? "Portefeuille vide" : scoreLabel(a.score)} />
       <Stat label="Écart global (classes)" value={`${overall.toFixed(1)} pp`} hint="½ Σ |écart| par classe" />
       <Stat label="Scores détaillés" value={`${scoreText(a.classScore)} · ${scoreText(a.accountScore)}`} hint="Classes d’actifs · Comptes" />
-      {a.accountRows.map(r => <Stat key={r.id} label={r.name} value={eur(r.value)} hint={`${fmtPct(r.actual)} actuel · cible ${fmtPct(r.target)}`} />)}
+      {a.accountRows.map(r => { const l = linked.find(e => e.envelope.id === r.id); return <Stat key={r.id} label={r.name} value={eur(r.value)} hint={`${fmtPct(r.actual)} actuel · cible ${fmtPct(r.target)}`} extra={l && l.linked.length ? `Comptes rattachés : ${l.linked.map(x => `${x.account.name} ${eur(x.value)}`).join(", ")} — suivi réel, hors calcul d’allocation figé` : undefined} />; })}
     </section>
     <WealthEvolution portfolio={portfolio} wealth={wealth} />
     <AdditionalFinancial wealth={wealth} />
@@ -124,7 +132,7 @@ export function WealthDashboard() {
     </section>
   </main>;
 }
-function Stat({ label, value, hint }: { label: string; value: string; hint?: string }) { return <div className="rounded-lg border border-border bg-surface p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 font-mono text-xl">{value}</p>{hint && <p className="text-xs text-muted-foreground">{hint}</p>}</div>; }
+function Stat({ label, value, hint, extra }: { label: string; value: string; hint?: string; extra?: string | undefined }) { return <div className="rounded-lg border border-border bg-surface p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 font-mono text-xl">{value}</p>{hint && <p className="text-xs text-muted-foreground">{hint}</p>}{extra && <p className="mt-1 text-xs font-medium text-foreground">{extra}</p>}</div>; }
 function Mini({ label, v }: { label: string; v: string }) { return <div className="rounded-md border border-border p-3"><p className="text-xs text-muted-foreground">{label}</p><p>{v}</p></div>; }
 
 const nm = (id: string, list: { id: string; name: string }[]) => list.find(x => x.id === id)?.name ?? id;
