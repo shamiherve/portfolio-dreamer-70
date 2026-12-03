@@ -150,3 +150,9 @@ meter.bg-foreground { --meter-fill: var(--foreground); }
 @media (prefers-reduced-motion: reduce) {
   meter { transition: none; }
 }
+
+/* Donut chart tooltips: recharts paints each item with an inline #000 fallback,
+   unreadable on the dark popover. Text colour only — no layout change. */
+.dark .donut-tooltip { color: #FFFFFF; }
+.dark .donut-tooltip .recharts-tooltip-label { color: #FFFFFF !important; }
+.dark .donut-tooltip .recharts-tooltip-item { color: #FFFFFF !important; }
