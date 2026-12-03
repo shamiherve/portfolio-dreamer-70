@@ -97,18 +97,23 @@ export function effectiveValuations(r: FinancialRegistry) {
 export function latestValuation(r: FinancialRegistry, id: string, date: string) { return effectiveValuations(r).filter(v => v.instrumentId === id && v.date <= date).at(-1) ?? null; }
 /** Minimal ledger view used for direct contributions; avoids a circular import with ledger.ts. */
 export type FlowEvent = { accountId: string; type: string; operationDate: string; amount: number; fees: number; taxes: number; withholding: number; currency: string; instrumentId: string | null; isin: string | null };
-const FLOW_TYPES = ["deposit", "withdrawal", "fee", "tax"];
 /**
- * Insurance contracts invest contributions directly in their support: when a manual registry account of type
- * assurance holds exactly one active manual support without ISIN, its EUR deposits/withdrawals/fees belong to that support.
- * Otherwise the attribution would be a guess, so cash stays separate.
+ * Uninvested cash held inside a manual registry contract (e.g. an insurance contract): an external deposit is NOT
+ * an investment; only a distinct buy/sell on a support moves money between this cash and that support.
+ * Mirrors ledger cashSummary; null when the account has non-EUR movements (no conversion invented).
  */
-export function directSupport(r: FinancialRegistry, accountId: string): FinancialInstrument | null {
+export function contractCash(r: FinancialRegistry, accountId: string, events: readonly FlowEvent[], date: string): number | null {
   const a = r.accounts.find(x => x.id === accountId);
-  if (!a || a.legacyId || a.type !== "assurance") return null;
-  const supports = r.instruments.filter(i => i.accountId === accountId && i.active);
-  const only = supports.length === 1 ? supports[0] : undefined;
-  return only && only.mode === "manual" && !only.isin && only.currency === "EUR" ? only : null;
+  if (!a || a.legacyId) return null;
+  const own = events.filter(e => e.accountId === accountId && e.operationDate <= date);
+  if (own.some(e => e.currency !== "EUR")) return null;
+  const v = own.reduce((s, e) => {
+    const costs = e.fees + e.taxes + e.withholding;
+    if (e.type === "deposit" || e.type === "sell" || e.type === "dividend" || e.type === "transfer_in") return s + e.amount - costs;
+    if (e.type === "withdrawal" || e.type === "buy" || e.type === "fee" || e.type === "tax" || e.type === "transfer_out") return s - e.amount - costs;
+    return s - costs;
+  }, 0);
+  return Math.round(v * 100) / 100;
 }
 /** Signed contribution of one cash event; mirrors cashSummary (fees and taxes always reduce). */
 export function flowAmount(e: FlowEvent) {
@@ -118,14 +123,15 @@ export function flowAmount(e: FlowEvent) {
   return 0;
 }
 /**
- * Value of a support at a date: latest manual valuation (which already includes flows of its own date)
- * plus attributed EUR flows strictly after it. A negative result is reported as unavailable, never clamped.
+ * Value of a support at a date: latest manual valuation plus distinct allocations (buy +, sell −, by amount)
+ * recorded on this support strictly after it. Account deposits are never attributed to a support.
+ * A negative result is reported as unavailable, never clamped.
  */
 export function supportValue(r: FinancialRegistry, i: FinancialInstrument, events: readonly FlowEvent[], date: string) {
   const valuation = latestValuation(r, i.id, date);
-  const direct = directSupport(r, i.accountId)?.id === i.id;
-  const flows = direct ? events.filter(e => e.accountId === i.accountId && FLOW_TYPES.includes(e.type) && e.currency === "EUR" && e.operationDate <= date && (!valuation || e.operationDate > valuation.date)) : [];
-  const flow = Math.round(flows.reduce((s, e) => s + flowAmount(e), 0) * 100) / 100;
+  const flows = events.filter(e => e.instrumentId === i.id && e.accountId === i.accountId && (e.type === "buy" || e.type === "sell") && e.currency === "EUR" && e.operationDate <= date && (!valuation || e.operationDate > valuation.date));
+  const flow = Math.round(flows.reduce((s, e) => s + (e.type === "buy" ? e.amount : -e.amount), 0) * 100) / 100;
+  const direct = flows.length > 0;
   if (!valuation && !flows.length) return { valuation, flow: 0, flows, direct, value: null as number | null };
   const value = Math.round(((valuation?.value ?? 0) + flow) * 100) / 100;
   return { valuation, flow, flows, direct, value: value < 0 ? null : value };
@@ -140,7 +146,7 @@ export function registryTotal(r: FinancialRegistry, w: Wealth, date: string, eve
 export function envelopeLinks(r: FinancialRegistry, w: Wealth, date: string, events: readonly FlowEvent[] = []) {
   const lines = registryLines(r, w, date, events);
   return w.accounts.map(env => {
-    const linked = r.accounts.filter(a => !a.legacyId && a.targetAccountId === env.id).map(a => ({ account: a, value: Math.round(lines.filter(l => l.instrument.accountId === a.id).reduce((s, l) => s + (l.value ?? 0), 0) * 100) / 100 }));
+    const linked = r.accounts.filter(a => !a.legacyId && a.targetAccountId === env.id).map(a => { const invested = Math.round(lines.filter(l => l.instrument.accountId === a.id).reduce((s, l) => s + (l.value ?? 0), 0) * 100) / 100; const cash = contractCash(r, a.id, events, date); return { account: a, invested, cash, value: Math.round((invested + (cash ?? 0)) * 100) / 100 }; });
     const legacyValue = Math.round(w.holdings.filter(h => h.accountId === env.id).reduce((s, h) => s + holdingValue(h), 0) * 100) / 100;
     const linkedValue = linked.reduce((s, x) => s + x.value, 0);
     return { envelope: env, linked, legacyValue, linkedValue, overlap: linkedValue > 0 && legacyValue > 0 };
@@ -168,7 +174,6 @@ export function deletionBlockers(r: FinancialRegistry, kind: "account" | "instru
     if (vals.length) out.push(`${vals.length} valorisation(s) enregistrée(s), historique conservé.`);
     const es = events.filter(e => e.instrumentId === id || (i.isin && e.accountId === i.accountId && e.isin === i.isin));
     if (es.length) out.push(`${fmt(es)}. Supprimez-les d’abord dans Historique si elles sont erronées.`);
-    if (directSupport(r, i.accountId)?.id === id) { const fs = events.filter(e => e.accountId === i.accountId && FLOW_TYPES.includes(e.type)); if (fs.length) out.push(`Versements/retraits du compte attribués à ce support : ${fmt(fs)}.`); }
   }
   return out;
 }
@@ -224,20 +229,28 @@ export function valuationFromQuote(i: FinancialInstrument, result: MarketResult,
   return valuationSchema.parse({ id, instrumentId: i.id, accountId: i.accountId, date: q.timestamp.slice(0, 10), value: Math.round(i.quantity * q.price / rate * 100) / 100,
     at: now, comment: "Cours vérifié", supersedes: null, origin: "quote", externalFlow: null,
     quote: { price: q.price, currency: q.currency, symbol: result.resolution.symbol ?? "", exchange: identity.exchange, fxRate: 1 / rate, fxDate: fx?.date ?? q.timestamp.slice(0, 10) } });
-}/**
- * Real allocation view: adds the current value of each active registry support whose account is linked to an
- * allocation envelope (e.g. Linxea Spirit 2 → AV) as an in-memory value line of that envelope and the support's class.
- * Targets, mapping and engines are unchanged; the support value already contains attributed flows, so cash is never
- * added again. If the envelope also holds its own valued positions, nothing is added (possible double counting is
- * reported instead). Never persisted.
+}export const UNINVESTED_CLASS = "uninvested";
+/**
+ * Real allocation view: adds, in memory, each active registry support of an account linked to an envelope
+ * (e.g. Linxea Spirit 2 → AV) in its own class, and the contract's uninvested cash under UNINVESTED_CLASS, which
+ * is not a target class (counted in the envelope and the total, never in a class row). Targets, mapping and engines
+ * are unchanged. Skipped when the envelope also has its own valued holdings (possible double counting). Never persisted.
  */
 export function withLinkedSupports(r: FinancialRegistry, w: Wealth, date: string, events: readonly FlowEvent[] = []): Wealth {
   const overlapping = new Set(envelopeLinks(r, w, date, events).filter(e => e.overlap).map(e => e.envelope.id));
-  const extra = registryLines(r, w, date, events).flatMap(l => {
-    const env = r.accounts.find(a => a.id === l.instrument.accountId)?.targetAccountId;
-    const cls = l.instrument.classId;
-    if (!env || overlapping.has(env) || !w.accounts.some(a => a.id === env) || !cls || !w.classes.some(c => c.id === cls) || !l.value) return [];
-    return [{ id: `reg:${l.instrument.id}`, name: l.instrument.name, isin: l.instrument.isin, ticker: l.instrument.ticker, exchange: l.instrument.exchange, accountId: env, classId: cls, kind: "value" as const, currency: "EUR", quantity: 0, price: null, fxRate: 1, fractional: false, value: l.value, priceDate: l.valuation?.date ?? (l.flows.length ? l.flows.reduce((m, e) => e.operationDate > m ? e.operationDate : m, "") : null) }];
+  const envOf = (accountId: string) => { const env = r.accounts.find(a => a.id === accountId)?.targetAccountId; return env && !overlapping.has(env) && w.accounts.some(a => a.id === env) ? env : null; };
+  const base = { isin: "", ticker: "", exchange: "", kind: "value" as const, currency: "EUR", quantity: 0, price: null, fxRate: 1, fractional: false };
+  const supports = registryLines(r, w, date, events).flatMap(l => {
+    const env = envOf(l.instrument.accountId), cls = l.instrument.classId;
+    if (!env || !cls || !w.classes.some(c => c.id === cls) || !l.value) return [];
+    return [{ ...base, id: `reg:${l.instrument.id}`, name: l.instrument.name, isin: l.instrument.isin, ticker: l.instrument.ticker, exchange: l.instrument.exchange, accountId: env, classId: cls, value: l.value, priceDate: l.valuation?.date ?? l.flows.reduce<string | null>((m, e) => !m || e.operationDate > m ? e.operationDate : m, null) }];
   });
+  const cash = visibleAccounts(r, w).filter(a => !a.legacyId && a.active).flatMap(a => {
+    const env = envOf(a.id), value = contractCash(r, a.id, events, date);
+    if (!env || !value || value <= 0) return [];
+    const last = events.filter(e => e.accountId === a.id && e.operationDate <= date).reduce<string | null>((m, e) => !m || e.operationDate > m ? e.operationDate : m, null);
+    return [{ ...base, id: `cash:${a.id}`, name: `Liquidités non investies — ${a.name}`, accountId: env, classId: UNINVESTED_CLASS, value, priceDate: last }];
+  });
+  const extra = [...supports, ...cash];
   return extra.length ? { ...w, holdings: [...w.holdings, ...extra] } : w;
 }

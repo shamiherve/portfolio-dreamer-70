@@ -51,9 +51,11 @@ export function buildDraft(input: ManualInput, ctx: { portfolio: Portfolio; weal
   if (!account?.active || account.currency !== "EUR") errors.push("Compte actif en EUR obligatoire ; aucune conversion de mouvement inventée.");
   const inst = needsInstrument(t) ? instruments(ctx.portfolio, ctx.wealth, ctx.registry).find(i => i.id === input.instrumentId && i.accountId === input.accountId) : undefined;
   if (needsInstrument(t) && !inst) errors.push("Instrument obligatoire, choisi dans le référentiel du compte.");
-  if (inst && !inst.isin) errors.push("Instrument sans ISIN : enregistrement impossible.");
+  // Allocation of contract cash to an ISIN-less manual support (e.g. euro fund): a distinct buy/sell by amount only, no units.
+  const amountOnly = Boolean(inst && !inst.isin && (t === "buy" || t === "sell") && ctx.registry?.instruments.some(x => x.id === inst.id && !x.legacyRef && x.mode === "manual"));
+  if (inst && !inst.isin && !amountOnly) errors.push("Instrument sans ISIN : enregistrement impossible.");
   const quantity = num(input.quantity), price = num(input.price), grossIn = num(input.gross), feesIn = num(input.fees) ?? 0, netIn = num(input.net), ratio = num(input.splitRatio);
-  if (needsQuantity(t) && t !== "corporate_action" && (quantity === null || Number.isNaN(quantity) || quantity <= 0)) errors.push("Quantité strictement positive obligatoire.");
+  if (needsQuantity(t) && t !== "corporate_action" && !amountOnly && (quantity === null || Number.isNaN(quantity) || quantity <= 0)) errors.push("Quantité strictement positive obligatoire.");
   if (needsPrice(t) && price !== null && (Number.isNaN(price) || price <= 0)) errors.push("Prix d’exécution invalide (laissez vide s’il est inconnu).");
   if (t === "split" && (ratio === null || Number.isNaN(ratio) || ratio <= 0 || ratio === 1)) errors.push("Ratio de split obligatoire (ex. 4 pour 1 → 4).");
   const gross = hasCash(t) ? grossIn : 0, fees = hasCash(t) ? feesIn : 0;
@@ -66,8 +68,8 @@ export function buildDraft(input: ManualInput, ctx: { portfolio: Portfolio; weal
     else if (Math.abs(Math.abs(netIn) - Math.abs(cash)) > 0.005) errors.push(`Incohérence : brut ${gross} ${["deposit", "sell", "dividend"].includes(t) ? "−" : "+"} frais ${fees} = ${Math.abs(cash).toFixed(2)} €, pas ${Math.abs(netIn).toFixed(2)} €.`);
   }
   if (needsPrice(t) && price && quantity && gross && Math.abs(price * quantity - gross) > 0.02) warnings.push(`Prix × quantité = ${(price * quantity).toFixed(2)} € diffère du brut ${gross.toFixed(2)} € : vérifiez le prix.`);
-  if (needsPrice(t) && price === null) warnings.push("Prix d’exécution non renseigné : conservé comme indisponible, jamais calculé.");
-  const isin = inst?.isin ?? null;
+  if (needsPrice(t) && price === null && !amountOnly) warnings.push("Prix d’exécution non renseigné : conservé comme indisponible, jamais calculé.");
+  const isin = inst?.isin || null;
   const held = isin && input.date ? heldAt(others, ctx.portfolio, input.accountId, isin, input.date) : null;
   let dq = t === "buy" ? (quantity ?? 0) : t === "sell" ? -(quantity ?? 0) : 0;
   let splitDelta: number | null = null;
@@ -78,7 +80,7 @@ export function buildDraft(input: ManualInput, ctx: { portfolio: Portfolio; weal
   const raw = {
     id: ctx.id, accountId: input.accountId, type: t, operationDate: input.date, settlementDate: null, timestamp: null,
     isin, instrumentId: inst?.id ?? null, instrumentName: inst?.name ?? "",
-    quantity: t === "split" ? splitDelta : needsQuantity(t) ? (quantity ?? 0) : null, executionPrice: needsPrice(t) ? price : null,
+    quantity: t === "split" ? splitDelta : amountOnly ? null : needsQuantity(t) ? (quantity ?? 0) : null, executionPrice: needsPrice(t) && !amountOnly ? price : null,
     amount: hasCash(t) ? r2(gross ?? 0) : 0, fees: r2(fees), taxes: 0, withholding: 0, currency: "EUR", fxRate: 1,
     splitRatio: t === "split" ? ratio : null, transferId: null,
     source: { broker: "manual", file: "saisie-manuelle", sheet: "Saisie manuelle", row: 1, reference: `manual:${ctx.id}`, importedAt: original?.source.importedAt ?? ctx.now, origin: "manual" },

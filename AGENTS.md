@@ -32,5 +32,5 @@
 - Registry legacy entries own optional shared labels only; resolve current quantities/listings from portfolio and wealth references, permitting stale reference metadata in backups but validating changed metadata against current sources at writes.
 - Enforce frozen allocation/ETF targets at ordinary write boundaries and show them read-only; full restoration retains its explicit validated scope. Use the shared financial summary for current positions plus documented cash and separate new-support valuations, never changing the allocation denominator.
 - Index comparison (src/lib/benchmarks.ts) is display-only: accumulating EUR ETF closes rebased to 100 against the existing windowed TWR of Global, each PEA/CTO series or a registry account (its valuation index), one independent reference per account; settings/cache in their own local key, never valued, backed up or fed into allocation.
-- Single-support insurance accounts fold flows into the support (no cash); registry deletion never cascades.
-- Dashboard allocation adds linked supports (Linxea→AV) once, in memory (withLinkedSupports).
+- Contract deposits stay uninvested cash; only amount-only buy/sell on a support allocates it; registry deletion never cascades.
+- Dashboard allocation adds linked supports and uninvested cash (no target class) once, in memory (withLinkedSupports).

@@ -23,7 +23,9 @@ export const eventSchema = z.object({
   source: z.object({ broker: z.enum(["fortuneo", "trade-republic", "manual"]), file: z.string(), sheet: z.string(), row: z.number().int().positive(), reference: z.string(), importedAt: z.string().datetime(), origin: z.enum(["import", "manual"]).optional(), positionApplied: z.boolean().optional(), originalColumns: z.array(z.object({ heading: z.string(), value: z.string() }).strict()).optional() }).strict(),
 }).strict().superRefine((e, ctx) => {
   const issue = (message: string) => ctx.addIssue({ code: "custom", message });
-  if (["buy", "sell"].includes(e.type) && (!e.isin || !e.quantity || (e.executionPrice !== null && e.executionPrice <= 0) || e.amount <= 0)) issue("Achat/vente incomplet : ISIN, quantité et montant requis ; un prix indisponible reste null.");
+  // Amount-only allocation to an ISIN-less manual support (e.g. euro fund): instrumentId, no ISIN, no units, no price.
+  const allocation = ["buy", "sell"].includes(e.type) && !e.isin && !!e.instrumentId && e.quantity === null && e.executionPrice === null && e.amount > 0;
+  if (["buy", "sell"].includes(e.type) && !allocation && (!e.isin || !e.quantity || (e.executionPrice !== null && e.executionPrice <= 0) || e.amount <= 0)) issue("Achat/vente incomplet : ISIN, quantité et montant requis ; un prix indisponible reste null.");
   if (e.currency === "EUR" && e.fxRate !== 1) issue("Taux EUR attendu : 1.");
   if (e.type === "split" && (!e.isin || !e.splitRatio || e.splitRatio === 1 || e.quantity === null || e.amount !== 0 || e.fees !== 0 || e.taxes !== 0 || e.withholding !== 0)) issue("Split : ISIN, ratio et variation de quantité requis ; aucun flux financier.");
   if (e.type.startsWith("transfer_") && !e.transferId) issue("Transfert : référence commune des deux mouvements requise.");

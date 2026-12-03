@@ -9,7 +9,7 @@ import { useMarket } from "@/lib/use-market";
 import { QuoteStatusPanel } from "./quote-status";
 import { WealthEvolution } from "./wealth-evolution";
 import { AdditionalFinancial } from "./additional-financial";
-import { withLinkedSupports } from "@/lib/financial-registry";
+import { withLinkedSupports, UNINVESTED_CLASS } from "@/lib/financial-registry";
 import { useFinancialRegistry } from "@/lib/use-financial-registry";
 import { useLocalRecord } from "@/lib/use-local-record";
 import { LEDGER_KEY, emptyLedger, ledgerSchema } from "@/lib/ledger";
@@ -88,7 +88,8 @@ export function WealthDashboard() {
     </section>
 
     <section className="space-y-3"><div className="flex items-center justify-between"><h2 className="text-lg font-semibold">Cible vs actuel — classes d’actifs</h2><Link to="/allocation" className="text-sm underline">Consulter les cibles</Link></div>
-      <AllocationTable label="Classe d’actifs" rows={a.classRows}>{r => { const c = wealth.classes.find(x => x.id === r.id); return c?.parent ? <span className="pl-4 before:mr-1 before:content-['↳']">{r.name}</span> : r.name; }}</AllocationTable></section>
+      <AllocationTable label="Classe d’actifs" rows={a.classRows}>{r => { const c = wealth.classes.find(x => x.id === r.id); return c?.parent ? <span className="pl-4 before:mr-1 before:content-['↳']">{r.name}</span> : r.name; }}</AllocationTable>
+      {a.lines.filter(l => l.classId === UNINVESTED_CLASS).map(l => <p key={l.id} className="text-sm">{l.name} : <span className="font-mono">{eur(l.value)}</span> ({fmtPct(a.total > 0 ? l.value / a.total * 100 : 0)} du total) — sans classe d’actifs cible ; comptées dans le total et dans leur compte, pas dans les classes.</p>)}</section>
     <section className="space-y-3"><h2 className="text-lg font-semibold">Cible vs actuel — comptes</h2><AllocationTable label="Compte" rows={a.accountRows} /></section>
 
     <section className="space-y-3"><h2 className="text-lg font-semibold">Analyse & recommandations</h2>
