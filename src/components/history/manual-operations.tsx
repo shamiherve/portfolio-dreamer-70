@@ -6,7 +6,7 @@ import { downloadJson } from "@/components/portfolio/target-editor";
 import { readCompleteBackup, type CompleteBackup } from "@/lib/backup-restoration";
 import { instruments, existingEtf, operationLabels, type LedgerEvent } from "@/lib/ledger";
 import { visibleAccounts, emptyRegistry } from "@/lib/financial-registry";
-import { buildDraft, emptyInput, hasCash, isManual, manualTypes, needsInstrument, netCash, needsPrice, needsQuantity, writeManualChange, type ManualInput, type ManualType } from "@/lib/manual-entry";
+import { buildDraft, journalChanges, emptyInput, hasCash, isManual, manualTypes, needsInstrument, netCash, needsPrice, needsQuantity, writeManualChange, type ManualInput, type ManualType } from "@/lib/manual-entry";
 
 const inputClass = "w-full rounded-md border border-input bg-surface px-3 py-2 text-sm outline-none focus:ring-1 focus:ring-ring";
 const money = (n: number) => new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR" }).format(n);
@@ -55,16 +55,16 @@ export function ManualOperations({ data, expected, onSaved }: { data: CompleteBa
         {needsPrice(t) && !amountOnly && <label className="space-y-1 text-xs text-muted-foreground">Prix d’exécution (facultatif)<input inputMode="decimal" className={inputClass} value={form.price} onChange={e => set({ price: e.target.value })} /></label>}
         {hasCash(t) && <>
           <label className="space-y-1 text-xs text-muted-foreground">Montant brut (€)<input aria-label="Montant brut (€)" inputMode="decimal" className={inputClass} value={form.gross} onChange={e => set({ gross: e.target.value })} /></label>
-          {t !== "fee" && t !== "tax" && <label className="space-y-1 text-xs text-muted-foreground">Frais (€)<input inputMode="decimal" className={inputClass} value={form.fees} onChange={e => set({ fees: e.target.value })} /></label>}
+          {t !== "fee" && t !== "tax" && t !== "interest" && <label className="space-y-1 text-xs text-muted-foreground">Frais (€)<input inputMode="decimal" className={inputClass} value={form.fees} onChange={e => set({ fees: e.target.value })} /></label>}
           <label className="space-y-1 text-xs text-muted-foreground">Montant net (€)<input aria-label="Montant net (€)" inputMode="decimal" className={inputClass} value={form.net} onChange={e => set({ net: e.target.value })} /></label>
         </>}
       </div>
-      {hasCash(t) && <p className="text-xs text-muted-foreground">{["buy", "withdrawal"].includes(t) ? "Net débité = brut + frais." : ["fee", "tax"].includes(t) ? "Net débité = brut." : "Net crédité = brut − frais."} Les frais ne sont déduits qu’une seule fois.</p>}
+      {hasCash(t) && <p className="text-xs text-muted-foreground">{t === "interest" ? "Intérêts ou revalorisation du support : net = brut, sans frais. Différent d’un versement (apport externe) et d’une valorisation (valeur totale constatée)." : ["buy", "withdrawal"].includes(t) ? "Net débité = brut + frais." : ["fee", "tax"].includes(t) ? "Net débité = brut." : "Net crédité = brut − frais."} Les frais ne sont déduits qu’une seule fois.</p>}
       {draft && <div className="space-y-2 border-t border-border pt-3 text-sm">
         <h4 className="font-medium">Récapitulatif et conséquences</h4>
         <ul className="space-y-1">
           <li>{form.accountId.toUpperCase()} · {t === "corporate_action" ? "Opération sur titres" : operationLabels[t]} · {form.date || "date manquante"}{draft.event?.instrumentName ? ` · ${draft.event.instrumentName} (${draft.event.isin})` : ""}</li>
-          <li>Espèces : {draft.cash >= 0 ? "+" : ""}{money(draft.cash)}{t === "deposit" || t === "withdrawal" ? " · apport/retrait externe, neutralisé dans la performance" : t === "buy" ? " · affectées au support, sans hausse artificielle du patrimoine" : t === "sell" ? " · rachat vers les liquidités du même compte, sans retrait externe" : ""}</li>
+          {t === "interest" ? <li>Support : +{money(Number(form.gross.replace(",", ".")) || 0)} · intérêts crédités sur le support, sans versement ni liquidités ; non comptés comme apport, donc inclus dans la performance. Une valorisation saisie à cette date ou après les inclut déjà.</li> : <li>Espèces : {draft.cash >= 0 ? "+" : ""}{money(draft.cash)}{t === "deposit" || t === "withdrawal" ? " · apport/retrait externe, neutralisé dans la performance" : t === "buy" ? " · affectées au support, sans hausse artificielle du patrimoine" : t === "sell" ? " · rachat vers les liquidités du même compte, sans retrait externe" : ""}</li>}
           {draft.heldBefore !== null && <li>Quantité reconstituée à cette date : {draft.heldBefore} → {draft.heldAfter}</li>}
           <li className="text-muted-foreground">{editing && !data.ledger.events.find(e => e.id === editing)?.source.positionApplied ? "Correction d’une ancienne saisie : positions conservées, rapprochement nécessaire." : "Les achats, ventes et splits confirmés ajustent uniquement la quantité de la position référencée ; aucune position historique n’est créée."} Objectifs et cours inchangés ; historique recalculé depuis le {form.date || "…"}.</li>
         </ul>
@@ -81,5 +81,23 @@ export function ManualOperations({ data, expected, onSaved }: { data: CompleteBa
           : <span className="inline-flex gap-1"><Button size="icon" variant="ghost" aria-label="Modifier" onClick={() => { setEditing(e.id); const f = fromEvent(e); setForm(f); setOpen(true); setConfirmed(false); }}><Pencil /></Button><Button size="icon" variant="ghost" aria-label="Supprimer" onClick={() => setDeleting(e.id)}><Trash2 /></Button></span>)}</td></tr>)}
         {legacy.map(t => <tr key={`etf:${t.id}`} className="border-b border-border/60"><td className="py-2">{t.date}</td><td>{accounts.find(a => a.id === "pea")?.name ?? "PEA"}</td><td>{operationLabels[t.type]}</td><td>{data?.portfolio.positions.find(p => p.id === t.positionId)?.name ?? t.name}</td><td>{t.quantity}</td><td>{money(t.quantity * t.price)}</td><td>Non documentés</td><td>Transaction ETF antérieure</td><td /></tr>)}
         {!events.length && !legacy.length && <tr><td colSpan={9} className="py-3 text-muted-foreground">Aucune opération enregistrée.</td></tr>}</tbody></table></div>
+    <CorrectionJournal journal={data?.ledger.journal ?? []} />
   </section>;
+}
+
+const show = (v: unknown) => v === null || v === undefined || v === "" ? "—" : typeof v === "number" ? v.toLocaleString("fr-FR") : String(v);
+const natures = { creation: "Création", modification: "Modification", suppression: "Suppression" } as const;
+function CorrectionJournal({ journal }: { journal: NonNullable<CompleteBackup["ledger"]["journal"]> }) {
+  const items = [...journal].reverse();
+  const line = (e: LedgerEvent) => `${e.operationDate} · ${operationLabels[e.type]}${e.instrumentName ? ` · ${e.instrumentName}` : ""} · ${money(e.amount)}${e.fees ? ` (frais ${money(e.fees)})` : ""}`;
+  return <details className="rounded-md border border-border p-3 text-xs">
+    <summary className="cursor-pointer text-sm font-medium">Journal des corrections ({journal.length})</summary>
+    <p className="mt-2 text-muted-foreground">Chaque création, modification ou suppression d’une opération saisie conserve l’ancienne et la nouvelle version. Ce journal ne se modifie pas et suit vos sauvegardes complètes.</p>
+    {!items.length ? <p className="mt-2 text-muted-foreground">Aucune correction enregistrée depuis l’activation du journal.</p>
+      : <ul className="mt-2 space-y-2">{items.map(j => <li key={j.id} className="border-t border-border/60 pt-2">
+        <p><span className="font-medium">{natures[j.action]}</span> · {new Date(j.at).toLocaleString("fr-FR")}</p>
+        {j.action === "modification" ? <ul className="ml-3 list-disc">{journalChanges(j).map(c => <li key={c.label}>{c.label} : {show(c.before)} → {show(c.after)}</li>)}{!journalChanges(j).length && <li>Aucune différence de montant, date ou instrument.</li>}</ul>
+          : <p className="text-muted-foreground">{j.action === "suppression" ? "Ancienne version : " : "Nouvelle opération : "}{line((j.before ?? j.after)!)}</p>}
+      </li>)}</ul>}
+  </details>;
 }

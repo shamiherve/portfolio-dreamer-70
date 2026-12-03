@@ -4,9 +4,9 @@ import type { Wealth } from "./wealth";
 import type { FinancialRegistry } from "./financial-registry";
 
 export const LEDGER_KEY = "equilibre.ledger.v1";
-export const operationTypes = ["deposit", "withdrawal", "buy", "sell", "dividend", "fee", "tax", "split", "transfer_in", "transfer_out", "corporate_action"] as const;
+export const operationTypes = ["deposit", "withdrawal", "buy", "sell", "dividend", "fee", "tax", "split", "transfer_in", "transfer_out", "corporate_action", "interest"] as const;
 export type OperationType = typeof operationTypes[number];
-export const operationLabels: Record<OperationType, string> = { deposit: "Versement externe", withdrawal: "Retrait externe", buy: "Achat", sell: "Vente", dividend: "Dividende", fee: "Frais", tax: "Taxe", split: "Split", transfer_in: "Transfert entrant", transfer_out: "Transfert sortant", corporate_action: "Opération sur titres" };
+export const operationLabels: Record<OperationType, string> = { deposit: "Versement externe", withdrawal: "Retrait externe", buy: "Achat", sell: "Vente", dividend: "Dividende", fee: "Frais", tax: "Taxe", split: "Split", transfer_in: "Transfert entrant", transfer_out: "Transfert sortant", corporate_action: "Opération sur titres", interest: "Intérêts / revalorisation" };
 export function realDate(s: string) {
   const d = new Date(`${s}T00:00:00Z`);
   return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === s;
@@ -26,12 +26,20 @@ export const eventSchema = z.object({
   // Amount-only allocation to an ISIN-less manual support (e.g. euro fund): instrumentId, no ISIN, no units, no price.
   const allocation = ["buy", "sell"].includes(e.type) && !e.isin && !!e.instrumentId && e.quantity === null && e.executionPrice === null && e.amount > 0;
   if (["buy", "sell"].includes(e.type) && !allocation && (!e.isin || !e.quantity || (e.executionPrice !== null && e.executionPrice <= 0) || e.amount <= 0)) issue("Achat/vente incomplet : ISIN, quantité et montant requis ; un prix indisponible reste null.");
+  // Interest/revaluation credited to a manual ISIN-less support: raises that support only; never cash, never an external flow.
+  if (e.type === "interest" && (e.isin || !e.instrumentId || e.quantity !== null || e.executionPrice !== null || e.amount <= 0 || e.fees + e.taxes + e.withholding !== 0)) issue("Intérêts / revalorisation : support manuel, montant positif, sans ISIN, quantité ni frais.");
   if (e.currency === "EUR" && e.fxRate !== 1) issue("Taux EUR attendu : 1.");
   if (e.type === "split" && (!e.isin || !e.splitRatio || e.splitRatio === 1 || e.quantity === null || e.amount !== 0 || e.fees !== 0 || e.taxes !== 0 || e.withholding !== 0)) issue("Split : ISIN, ratio et variation de quantité requis ; aucun flux financier.");
   if (e.type.startsWith("transfer_") && !e.transferId) issue("Transfert : référence commune des deux mouvements requise.");
 });
 export type LedgerEvent = z.infer<typeof eventSchema>;
-export const ledgerSchema = z.object({ version: z.literal(1), events: z.array(eventSchema).refine(es => new Set(es.map(e => e.id)).size === es.length, "Identifiants dupliqués"), updatedAt: z.string().datetime().nullable() }).strict();
+/** Append-only trace of manual creations, corrections and deletions: before/after copies, never rewritten. Optional for older backups. */
+export const journalEntrySchema = z.object({
+  id: z.string().min(1), at: z.string().datetime(), action: z.enum(["creation", "modification", "suppression"]), eventId: z.string().min(1),
+  before: eventSchema.nullable(), after: eventSchema.nullable(),
+}).strict();
+export type JournalEntry = z.infer<typeof journalEntrySchema>;
+export const ledgerSchema = z.object({ version: z.literal(1), events: z.array(eventSchema).refine(es => new Set(es.map(e => e.id)).size === es.length, "Identifiants dupliqués"), updatedAt: z.string().datetime().nullable(), journal: z.array(journalEntrySchema).optional() }).strict();
 export type Ledger = z.infer<typeof ledgerSchema>;
 export const emptyLedger = (): Ledger => ({ version: 1, events: [], updatedAt: null });
 export function readLedger(storage: Pick<Storage, "getItem">): Ledger {

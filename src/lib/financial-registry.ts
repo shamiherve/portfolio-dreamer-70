@@ -123,14 +123,14 @@ export function flowAmount(e: FlowEvent) {
   return 0;
 }
 /**
- * Value of a support at a date: latest manual valuation plus distinct allocations (buy +, sell −, by amount)
+ * Value of a support at a date: latest manual valuation plus distinct allocations (buy +, sell −, by amount) and interest (+)
  * recorded on this support strictly after it. Account deposits are never attributed to a support.
  * A negative result is reported as unavailable, never clamped.
  */
 export function supportValue(r: FinancialRegistry, i: FinancialInstrument, events: readonly FlowEvent[], date: string) {
   const valuation = latestValuation(r, i.id, date);
-  const flows = events.filter(e => e.instrumentId === i.id && e.accountId === i.accountId && (e.type === "buy" || e.type === "sell") && e.currency === "EUR" && e.operationDate <= date && (!valuation || e.operationDate > valuation.date));
-  const flow = Math.round(flows.reduce((s, e) => s + (e.type === "buy" ? e.amount : -e.amount), 0) * 100) / 100;
+  const flows = events.filter(e => e.instrumentId === i.id && e.accountId === i.accountId && (e.type === "buy" || e.type === "sell" || e.type === "interest") && e.currency === "EUR" && e.operationDate <= date && (!valuation || e.operationDate > valuation.date));
+  const flow = Math.round(flows.reduce((s, e) => s + (e.type === "sell" ? -e.amount : e.amount), 0) * 100) / 100;
   const direct = flows.length > 0;
   if (!valuation && !flows.length) return { valuation, flow: 0, flows, direct, value: null as number | null };
   const value = Math.round(((valuation?.value ?? 0) + flow) * 100) / 100;

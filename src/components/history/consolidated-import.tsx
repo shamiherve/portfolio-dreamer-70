@@ -18,7 +18,7 @@ export function ConsolidatedImport({ review, sheets, data, expected, usualBrowse
       const before = snapshot(localStorage);
       const backup = readCompleteBackup(localStorage); parseRestoration(backup.content); // verifiable full backup before any write
       downloadJson(backup.content, backup.filename);
-      appendLedger(localStorage, { version: 1, events: [...data.ledger.events, ...plan.incoming], updatedAt: new Date().toISOString() }, expected);
+      appendLedger(localStorage, { ...data.ledger, version: 1, events: [...data.ledger.events, ...plan.incoming], updatedAt: new Date().toISOString() }, expected);
       const after = snapshot(localStorage);
       setReport({ imported: plan.incoming.length, present: plan.present, informational: plan.informational, rejected: plan.rejected, cash: plan.cash, unchanged: KEYS.filter(([k]) => before[k] === after[k]).map(([, l]) => l), changed: KEYS.filter(([k]) => before[k] !== after[k]).map(([, l]) => l), backup: backup.filename });
       onDone();

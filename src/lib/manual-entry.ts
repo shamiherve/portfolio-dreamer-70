@@ -1,4 +1,4 @@
-import { eventSchema, eventKey, referenceKey, ledgerSchema, readLedger, instruments, LEDGER_KEY, splitCheck, type LedgerEvent } from "./ledger";
+import { eventSchema, eventKey, referenceKey, ledgerSchema, readLedger, instruments, LEDGER_KEY, splitCheck, type LedgerEvent, type JournalEntry } from "./ledger";
 import { assertIncoming, potentialDuplicate, readCompleteBackup } from "./backup-restoration";
 import { atomicLocalWrite, type LocalStorageAccess } from "./local-transaction";
 import { buildMoves } from "./performance";
@@ -9,11 +9,11 @@ import { REGISTRY_KEY, emptyRegistry, visibleAccounts, type FinancialRegistry } 
 import { applyPositionChanges, positionDelta } from "./position-change";
 
 /** Manual entries reuse the single ledger (equilibre.ledger.v1); amount = gross, fees separate, as for imports. */
-export const manualTypes = ["deposit", "withdrawal", "buy", "sell", "dividend", "fee", "tax", "split", "corporate_action"] as const;
+export const manualTypes = ["deposit", "withdrawal", "buy", "sell", "dividend", "fee", "tax", "split", "corporate_action", "interest"] as const;
 export type ManualType = typeof manualTypes[number];
 export interface ManualInput { accountId: string; type: ManualType; date: string; instrumentId: string; quantity: string; price: string; gross: string; fees: string; net: string; splitRatio: string }
 export const emptyInput = (): ManualInput => ({ accountId: "pea", type: "deposit", date: "", instrumentId: "", quantity: "", price: "", gross: "", fees: "0", net: "", splitRatio: "" });
-export const needsInstrument = (t: ManualType) => ["buy", "sell", "dividend", "split", "corporate_action"].includes(t);
+export const needsInstrument = (t: ManualType) => ["buy", "sell", "dividend", "split", "corporate_action", "interest"].includes(t);
 export const needsQuantity = (t: ManualType) => ["buy", "sell", "split", "corporate_action"].includes(t);
 export const needsPrice = (t: ManualType) => t === "buy" || t === "sell";
 export const hasCash = (t: ManualType) => t !== "split" && t !== "corporate_action";
@@ -24,7 +24,7 @@ export function netCash(type: ManualType, gross: number, fees: number) {
   switch (type) {
     case "deposit": case "sell": case "dividend": return r2(gross - fees);
     case "withdrawal": case "buy": case "fee": case "tax": return r2(-gross - fees);
-    default: return 0;
+    default: return 0; // interest: credited to the support, never to cash
   }
 }
 export function isManual(e: LedgerEvent) { return e.source.origin === "manual"; }
@@ -54,8 +54,12 @@ export function buildDraft(input: ManualInput, ctx: { portfolio: Portfolio; weal
   // Allocation of contract cash to an ISIN-less manual support (e.g. euro fund): a distinct buy/sell by amount only, no units.
   const amountOnly = Boolean(inst && !inst.isin && (t === "buy" || t === "sell") && ctx.registry?.instruments.some(x => x.id === inst.id && !x.legacyRef && x.mode === "manual"));
   if (amountOnly && (input.accountId === "pea" || input.accountId === "cto")) errors.push("PEA/CTO : achat ou vente de titres avec ISIN et quantité requis ; l’affectation par montant seul est réservée aux supports des nouveaux comptes.");
-  if (inst && !inst.isin && !amountOnly) errors.push("Instrument sans ISIN : enregistrement impossible.");
+  const manualSupport = Boolean(inst && !inst.isin && ctx.registry?.instruments.some(x => x.id === inst.id && !x.legacyRef && x.mode === "manual"));
+  if (t === "interest" && (input.accountId === "pea" || input.accountId === "cto")) errors.push("Intérêts / revalorisation réservés aux supports manuels des nouveaux comptes (ex. fonds euros) ; sur PEA/CTO, utilisez Dividende.");
+  else if (t === "interest" && inst && !manualSupport) errors.push("Intérêts / revalorisation : choisissez un support à valorisation manuelle, sans ISIN.");
+  if (inst && !inst.isin && !amountOnly && t !== "interest") errors.push("Instrument sans ISIN : enregistrement impossible.");
   const quantity = num(input.quantity), price = num(input.price), grossIn = num(input.gross), feesIn = num(input.fees) ?? 0, netIn = num(input.net), ratio = num(input.splitRatio);
+  if (t === "interest" && feesIn) errors.push("Intérêts / revalorisation : saisissez le montant net crédité, sans frais.");
   if (needsQuantity(t) && t !== "corporate_action" && !amountOnly && (quantity === null || Number.isNaN(quantity) || quantity <= 0)) errors.push("Quantité strictement positive obligatoire.");
   if (needsPrice(t) && price !== null && (Number.isNaN(price) || price <= 0)) errors.push("Prix d’exécution invalide (laissez vide s’il est inconnu).");
   if (t === "split" && (ratio === null || Number.isNaN(ratio) || ratio <= 0 || ratio === 1)) errors.push("Ratio de split obligatoire (ex. 4 pour 1 → 4).");
@@ -66,6 +70,7 @@ export function buildDraft(input: ManualInput, ctx: { portfolio: Portfolio; weal
   const cash = gross !== null && !Number.isNaN(gross) && !Number.isNaN(fees) ? netCash(t, gross, fees) : 0;
   if (hasCash(t)) {
     if (netIn === null || Number.isNaN(netIn)) errors.push("Montant net obligatoire, pour contrôle de cohérence.");
+    else if (t === "interest") { if (gross && Math.abs(netIn - gross) > 0.005) errors.push("Intérêts : montant net = montant brut."); }
     else if (Math.abs(Math.abs(netIn) - Math.abs(cash)) > 0.005) errors.push(`Incohérence : brut ${gross} ${["deposit", "sell", "dividend"].includes(t) ? "−" : "+"} frais ${fees} = ${Math.abs(cash).toFixed(2)} €, pas ${Math.abs(netIn).toFixed(2)} €.`);
   }
   if (needsPrice(t) && price && quantity && gross && Math.abs(price * quantity - gross) > 0.02) warnings.push(`Prix × quantité = ${(price * quantity).toFixed(2)} € diffère du brut ${gross.toFixed(2)} € : vérifiez le prix.`);
@@ -96,6 +101,17 @@ export function buildDraft(input: ManualInput, ctx: { portfolio: Portfolio; weal
   return { event: errors.length ? null : event, errors, warnings, cash, quantityDelta: dq, heldBefore: held, heldAfter: held === null ? null : Math.round((held + dq) * 1e8) / 1e8 };
 }
 
+/** Journal line keeping the exact previous and new versions; nature derived from the change. */
+export function journalEntry(removed: LedgerEvent | undefined, add: LedgerEvent | undefined, at: string): JournalEntry {
+  const action = removed && add ? "modification" : removed ? "suppression" : "creation";
+  return { id: `journal:${at}:${(add ?? removed)!.id}`, at, action, eventId: (add ?? removed)!.id, before: removed ? structuredClone(removed) : null, after: add ? structuredClone(add) : null };
+}
+/** Field-level differences between two versions of an operation, for display. */
+export function journalChanges(j: JournalEntry) {
+  if (!j.before || !j.after) return [];
+  const fields: [keyof LedgerEvent, string][] = [["accountId", "Compte"], ["type", "Type"], ["operationDate", "Date"], ["instrumentName", "Instrument"], ["quantity", "Quantité"], ["executionPrice", "Prix"], ["amount", "Montant brut"], ["fees", "Frais"], ["splitRatio", "Ratio"]];
+  return fields.filter(([k]) => JSON.stringify(j.before![k]) !== JSON.stringify(j.after![k])).map(([k, label]) => ({ label, before: j.before![k], after: j.after![k] }));
+}
 /** Adds, replaces or deletes one manual event in the existing ledger; imported events are never touched. Returns pruned stale snapshot count. */
 export function writeManualChange(storage: LocalStorageAccess, change: { add?: LedgerEvent; remove?: string }, expected: Record<string, string | null>) {
   const safety = readCompleteBackup(storage);
@@ -115,7 +131,10 @@ export function writeManualChange(storage: LocalStorageAccess, change: { add?: L
   }
   const state = applyPositionChanges(safety.backup.portfolio, safety.backup.wealth, safety.backup.financialRegistry ?? emptyRegistry(), removed, add);
   if (state.applied && add) add.source.positionApplied = true;
-  const next = ledgerSchema.parse({ ...before, events: add ? [...others, add] : others, updatedAt: new Date().toISOString() });
+  const at = new Date().toISOString();
+  const entry = journalEntry(removed, add, at);
+  const next = ledgerSchema.parse({ ...before, events: add ? [...others, add] : others, updatedAt: at, journal: [...(before.journal ?? []), entry] });
+  if ((before.journal ?? []).some((j, k) => JSON.stringify(next.journal?.[k]) !== JSON.stringify(j))) throw new Error("Le journal des corrections serait modifié : refusé.");
   for (const e of [removed, add]) if (e?.isin && minRunning(next.events, safety.backup.portfolio, e.accountId, e.isin) < -1e-9) throw new Error("Cette correction rendrait une quantité historique négative.");
   const keys = next.events.map(eventKey), refs = next.events.flatMap(e => referenceKey(e) ?? []);
   if (new Set(keys).size !== keys.length || new Set(refs).size !== refs.length) throw new Error("Doublons dans le grand livre : enregistrement refusé.");
