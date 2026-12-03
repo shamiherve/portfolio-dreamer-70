@@ -1,6 +1,6 @@
 import { readCompleteBackup } from "./backup-restoration";
 import { atomicLocalWrite, snapshot, type LocalStorageAccess } from "./local-transaction";
-import { validateRegistry, readRegistry, visibleInstruments, emptyRegistry, REGISTRY_KEY, type FinancialRegistry } from "./financial-registry";
+import { validateRegistry, readRegistry, visibleInstruments, emptyRegistry, deletionBlockers, REGISTRY_KEY, type FinancialRegistry } from "./financial-registry";
 import { assertNoNewIdentityIssues } from "./business-guards";
 
 /** Recheck current browser references, download verified complete backup, then journal only the independent registry. */
@@ -16,7 +16,10 @@ export function writeRegistry(storage: LocalStorageAccess, update: (r: Financial
     if (!original || ["id", "accountId", "isin", "ticker", "exchange", "currency", "type", "quantity", "mode", "classId"].some(k => original[k as keyof typeof original] !== i[k as keyof typeof i])) throw new Error("Identité, quantité et cotation existantes protégées.");
   }
   if (before.valuations.some(v => !next.valuations.some(n => JSON.stringify(n) === JSON.stringify(v)))) throw new Error("Les valorisations précédentes ne peuvent pas être supprimées ou écrasées.");
-  if (before.accounts.some(a => !next.accounts.some(n => n.id === a.id)) || before.instruments.some(i => !next.instruments.some(n => n.id === i.id))) throw new Error("Désactivez les comptes et instruments ; leur suppression est interdite.");
+  // Deletion is explicit and never cascades: each removed item must be free of instruments, valuations and ledger events, rechecked here against current data.
+  const events = safety.backup.ledger.events;
+  for (const a of before.accounts.filter(a => !next.accounts.some(n => n.id === a.id))) { const b = deletionBlockers(before, "account", a.id, events); if (b.length) throw new Error(`Suppression de « ${a.name} » impossible : ${b.join(" ")}`); }
+  for (const i of before.instruments.filter(i => !next.instruments.some(n => n.id === i.id))) { const b = deletionBlockers(before, "instrument", i.id, events); if (b.length) throw new Error(`Suppression de « ${i.name} » impossible : ${b.join(" ")}`); }
   for (const i of before.instruments) if (next.instruments.find(n => n.id === i.id)?.accountId !== i.accountId && before.valuations.some(v => v.instrumentId === i.id)) throw new Error("Compte associé protégé : des valorisations existent.");
   const incoming = next.valuations.filter(v => !before.valuations.some(old => old.id === v.id));
   for (const old of before.instruments) if (safety.backup.ledger.events.some(e => e.instrumentId === old.id)) {

@@ -95,12 +95,91 @@ export function effectiveValuations(r: FinancialRegistry) {
   return r.valuations.filter(v => !replaced.has(v.id)).sort((a, b) => a.date.localeCompare(b.date) || a.at.localeCompare(b.at));
 }
 export function latestValuation(r: FinancialRegistry, id: string, date: string) { return effectiveValuations(r).filter(v => v.instrumentId === id && v.date <= date).at(-1) ?? null; }
-/** Only explicit, active new accounts/supports with real dated valuations enter the additional actual total. Never the frozen allocation engine. */
-export function registryLines(r: FinancialRegistry, w: Wealth, date: string) {
-  const accounts = visibleAccounts(r, w);
-  return r.instruments.filter(i => !i.legacyRef && i.active && accounts.some(a => a.id === i.accountId && a.active)).map(i => ({ instrument: i, valuation: latestValuation(r, i.id, date) }));
+/** Minimal ledger view used for direct contributions; avoids a circular import with ledger.ts. */
+export type FlowEvent = { accountId: string; type: string; operationDate: string; amount: number; fees: number; taxes: number; withholding: number; currency: string; instrumentId: string | null; isin: string | null };
+const FLOW_TYPES = ["deposit", "withdrawal", "fee", "tax"];
+/**
+ * Insurance contracts invest contributions directly in their support: when a manual registry account of type
+ * assurance holds exactly one active manual support without ISIN, its EUR deposits/withdrawals/fees belong to that support.
+ * Otherwise the attribution would be a guess, so cash stays separate.
+ */
+export function directSupport(r: FinancialRegistry, accountId: string): FinancialInstrument | null {
+  const a = r.accounts.find(x => x.id === accountId);
+  if (!a || a.legacyId || a.type !== "assurance") return null;
+  const supports = r.instruments.filter(i => i.accountId === accountId && i.active);
+  const only = supports.length === 1 ? supports[0] : undefined;
+  return only && only.mode === "manual" && !only.isin && only.currency === "EUR" ? only : null;
 }
-export function registryTotal(r: FinancialRegistry, w: Wealth, date: string) { return registryLines(r, w, date).reduce((s, x) => s + (x.valuation?.value ?? 0), 0); }
+/** Signed contribution of one cash event; mirrors cashSummary (fees and taxes always reduce). */
+export function flowAmount(e: FlowEvent) {
+  const costs = e.fees + e.taxes + e.withholding;
+  if (e.type === "deposit") return e.amount - costs;
+  if (e.type === "withdrawal" || e.type === "fee" || e.type === "tax") return -e.amount - costs;
+  return 0;
+}
+/**
+ * Value of a support at a date: latest manual valuation (which already includes flows of its own date)
+ * plus attributed EUR flows strictly after it. A negative result is reported as unavailable, never clamped.
+ */
+export function supportValue(r: FinancialRegistry, i: FinancialInstrument, events: readonly FlowEvent[], date: string) {
+  const valuation = latestValuation(r, i.id, date);
+  const direct = directSupport(r, i.accountId)?.id === i.id;
+  const flows = direct ? events.filter(e => e.accountId === i.accountId && FLOW_TYPES.includes(e.type) && e.currency === "EUR" && e.operationDate <= date && (!valuation || e.operationDate > valuation.date)) : [];
+  const flow = Math.round(flows.reduce((s, e) => s + flowAmount(e), 0) * 100) / 100;
+  if (!valuation && !flows.length) return { valuation, flow: 0, flows, direct, value: null as number | null };
+  const value = Math.round(((valuation?.value ?? 0) + flow) * 100) / 100;
+  return { valuation, flow, flows, direct, value: value < 0 ? null : value };
+}
+/** Only explicit, active new accounts/supports with real dated valuations or documented contributions enter the additional actual total. Never the frozen allocation engine. */
+export function registryLines(r: FinancialRegistry, w: Wealth, date: string, events: readonly FlowEvent[] = []) {
+  const accounts = visibleAccounts(r, w);
+  return r.instruments.filter(i => !i.legacyRef && i.active && accounts.some(a => a.id === i.accountId && a.active)).map(i => ({ instrument: i, ...supportValue(r, i, events, date) }));
+}
+export function registryTotal(r: FinancialRegistry, w: Wealth, date: string, events: readonly FlowEvent[] = []) { return Math.round(registryLines(r, w, date, events).reduce((s, x) => s + (x.value ?? 0), 0) * 100) / 100; }
+/** Real accounts linked to each existing target envelope (e.g. AV), and the envelope's own legacy holdings, for display only. */
+export function envelopeLinks(r: FinancialRegistry, w: Wealth, date: string, events: readonly FlowEvent[] = []) {
+  const lines = registryLines(r, w, date, events);
+  return w.accounts.map(env => {
+    const linked = r.accounts.filter(a => !a.legacyId && a.targetAccountId === env.id).map(a => ({ account: a, value: Math.round(lines.filter(l => l.instrument.accountId === a.id).reduce((s, l) => s + (l.value ?? 0), 0) * 100) / 100 }));
+    const legacyValue = Math.round(w.holdings.filter(h => h.accountId === env.id).reduce((s, h) => s + holdingValue(h), 0) * 100) / 100;
+    const linkedValue = linked.reduce((s, x) => s + x.value, 0);
+    return { envelope: env, linked, legacyValue, linkedValue, overlap: linkedValue > 0 && legacyValue > 0 };
+  }).filter(x => x.linked.length > 0);
+}
+/** Lists every element still referencing an account/instrument. Deletion is allowed only when empty; never cascades. */
+export function deletionBlockers(r: FinancialRegistry, kind: "account" | "instrument", id: string, events: readonly FlowEvent[]) {
+  const out: string[] = [];
+  const fmt = (es: readonly FlowEvent[]) => `${es.length} opération(s) du grand livre (${[...new Set(es.map(e => e.operationDate))].sort().slice(0, 5).join(", ")}${es.length > 5 ? "…" : ""})`;
+  if (kind === "account") {
+    const a = r.accounts.find(x => x.id === id);
+    if (!a) return ["Compte introuvable dans le registre."];
+    if (a.legacyId) return ["Compte existant (PEA, CTO ou enveloppe) : il ne peut pas être supprimé ici ; désactivez-le."];
+    const inst = r.instruments.filter(i => i.accountId === id);
+    if (inst.length) out.push(`Instrument(s) rattaché(s) : ${inst.map(i => i.name).join(", ")}. Supprimez-les ou déplacez-les d’abord.`);
+    const vals = r.valuations.filter(v => v.accountId === id);
+    if (vals.length) out.push(`${vals.length} valorisation(s) enregistrée(s).`);
+    const es = events.filter(e => e.accountId === id);
+    if (es.length) out.push(`${fmt(es)}. Supprimez-les d’abord dans Historique si elles sont erronées.`);
+  } else {
+    const i = r.instruments.find(x => x.id === id);
+    if (!i) return ["Instrument introuvable dans le registre."];
+    if (i.legacyRef) return ["Position existante : elle ne peut pas être supprimée ici ; désactivez-la."];
+    const vals = r.valuations.filter(v => v.instrumentId === id);
+    if (vals.length) out.push(`${vals.length} valorisation(s) enregistrée(s), historique conservé.`);
+    const es = events.filter(e => e.instrumentId === id || (i.isin && e.accountId === i.accountId && e.isin === i.isin));
+    if (es.length) out.push(`${fmt(es)}. Supprimez-les d’abord dans Historique si elles sont erronées.`);
+    if (directSupport(r, i.accountId)?.id === id) { const fs = events.filter(e => e.accountId === i.accountId && FLOW_TYPES.includes(e.type)); if (fs.length) out.push(`Versements/retraits du compte attribués à ce support : ${fmt(fs)}.`); }
+  }
+  return out;
+}
+export function deleteAccount(r: FinancialRegistry, id: string, events: readonly FlowEvent[]) {
+  const b = deletionBlockers(r, "account", id, events); if (b.length) throw new Error(`Suppression impossible : ${b.join(" ")}`);
+  return registrySchema.parse({ ...r, accounts: r.accounts.filter(a => a.id !== id) });
+}
+export function deleteInstrument(r: FinancialRegistry, id: string, events: readonly FlowEvent[]) {
+  const b = deletionBlockers(r, "instrument", id, events); if (b.length) throw new Error(`Suppression impossible : ${b.join(" ")}`);
+  return registrySchema.parse({ ...r, instruments: r.instruments.filter(i => i.id !== id) });
+}
 export function saveAccount(r: FinancialRegistry, account: FinancialAccount) {
   return registrySchema.parse({ ...r, accounts: [...r.accounts.filter(x => x.id !== account.id), financialAccountSchema.parse(account)] });
 }
