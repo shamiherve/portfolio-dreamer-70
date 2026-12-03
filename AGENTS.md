@@ -34,3 +34,4 @@
 - Index comparison (src/lib/benchmarks.ts) is display-only: accumulating EUR ETF closes rebased to 100 against the existing windowed TWR of Global, each PEA/CTO series or a registry account (its valuation index), one independent reference per account; settings/cache in their own local key, never valued, backed up or fed into allocation.
 - Use wealth-snapshot for totals/history; preserve score inputs and PEA/CTO pricing.
 - Manual corrections append before/after copies to optional append-only `ledger.journal` atomically; `interest` (manual non-PEA/CTO supports) raises support value only, never cash or external flow.
+- Targets change only via src/lib/target-change.ts (explicit form, 100 % check, backup, append-only `wealth.targetHistory` / ETF `portfolio.targets`); business-guards keep ordinary writes frozen. AV curve series (src/lib/av-series.ts) are additive; PEA/CTO/Global reconstruction stays untouched.

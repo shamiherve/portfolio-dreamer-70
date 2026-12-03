@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Download, History } from "lucide-react";
 import { type Portfolio } from "@/lib/portfolio";
 import { pct, pp } from "@/lib/rebalance";
+import { EtfTargetForm } from "@/components/wealth/target-form";
 
 export function downloadJson(content: string, filename: string) {
   const url = URL.createObjectURL(new Blob([content], { type: "application/json" }));
@@ -15,12 +16,13 @@ export function TargetEditor({ portfolio }: { portfolio: Portfolio; commit: (p: 
   const active = portfolio.targets.find(t => t.id === portfolio.activeTargetId);
   const old = portfolio.targets.find(t => t.id === comparison);
   return <div className="space-y-8">
-    <header className="space-y-2"><h1 className="text-2xl font-semibold">Pondérations cibles ETF</h1><p className="text-sm text-muted-foreground">Pondérations figées, propres aux ETF. Elles sont distinctes des objectifs globaux par compte et classe.</p></header>
+    <header className="space-y-2"><h1 className="text-2xl font-semibold">Pondérations cibles ETF</h1><p className="text-sm text-muted-foreground">Pondérations protégées, propres aux ETF, modifiables uniquement avec confirmation et sauvegarde. Elles sont distinctes des objectifs globaux par compte et classe.</p></header>
     <section className="space-y-4 border-y border-border py-6">
       <div className="flex flex-wrap justify-between gap-3"><h2 className="font-medium">Pondérations de référence</h2><Button variant="outline" size="sm" onClick={() => downloadJson(JSON.stringify({ date: active?.date ?? null, source: active?.source ?? null, weights: portfolio.positions.map(p => ({ isin: p.isin, weight: p.target })) }, null, 2), "ponderations.json")}><Download />Exporter les pondérations</Button></div>
       <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="border-b border-border"><th className="py-3">ETF / ISIN</th><th className="text-right">Cible</th></tr></thead><tbody>{portfolio.positions.map(p => <tr key={p.id} className="border-b border-border"><td className="py-3">{p.name}<span className="block font-mono text-xs text-muted-foreground">{p.isin}</span></td><td className="text-right font-mono">{pct(p.target)}</td></tr>)}</tbody></table></div>
       <p className="text-sm">Total : {portfolio.positions.reduce((s, p) => s + p.target, 0).toFixed(2)} %</p>
     </section>
+    <EtfTargetForm portfolio={portfolio} />
     <section className="space-y-4"><h2 className="flex items-center gap-2 font-medium"><History className="size-4" />Historique des pondérations validées</h2>
       {active && <p className="text-xs text-muted-foreground">Cibles actives : {active.date} · {active.source}</p>}
       {!portfolio.targets.length && <p className="text-sm text-muted-foreground">Aucune pondération validée.</p>}

@@ -16,14 +16,19 @@ import { ISIN_PATTERN, knownListings } from "@/lib/instrument-mapping";
 import { BENCHMARKS, BENCHMARK_CACHE_HOURS, BENCHMARK_KEY, compareToBenchmarks, registryWindow, type BenchmarkId } from "@/lib/benchmarks";
 import { useFinancialRegistry } from "@/lib/use-financial-registry";
 import { buildAccountHistory } from "@/lib/wealth-snapshot";
+import { avSeries, combineWithAv } from "@/lib/av-series";
 import { CONFIRMED_HISTORY_SYMBOLS, alignSplits, ledgerSplits, buildMoves, finalQuantities, dayBreakdown, PERIODS, reconstruct, SNAPSHOTS_KEY, snapshotsSchema, toEur, upsertSnapshot, windowPerformance, windowStart, type PeriodId, type PricePoint, type Snapshots } from "@/lib/performance";
 
-type Key = "global" | "pea" | "cto";
+type Key = "global" | "pea" | "cto" | "av" | "all";
 const SERIES: { id: Key; label: string; color: string }[] = [
   { id: "global", label: "Global (PEA + CTO)", color: "var(--chart-1)" },
   { id: "pea", label: "PEA", color: "var(--chart-4)" },
   { id: "cto", label: "CTO", color: "var(--chart-3)" },
+  // Added series (display only): existing PEA/CTO/Global stay computed exactly as before.
+  { id: "av", label: "Assurance-vie", color: "var(--chart-2)" },
+  { id: "all", label: "Global (PEA + CTO + AV)", color: "var(--chart-5)" },
 ];
+const ORIGINAL: Key[] = ["global", "pea", "cto"];
 const today = () => new Date().toISOString().slice(0, 10);
 const fr = (d: string | null) => d ? new Date(`${d}T00:00:00Z`).toLocaleDateString("fr-FR", { timeZone: "UTC" }) : "—";
 const pct = (n: number | null) => n === null ? "—" : `${n >= 0 ? "+" : ""}${(n * 100).toFixed(2)} %`;
@@ -114,8 +119,12 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
   }, [data, instruments, portfolio.quoteHistory, splits, firstHeld]);
   const names = useMemo(() => new Map(instruments.map(i => [i.isin, i.name])), [instruments]);
   const series = useMemo(() => data ? reconstruct(moves, prices, today(), names, splits) : null, [data, moves, prices, names, splits]);
+  const av = useMemo(() => series ? avSeries(series.global.map(p => p.date), registry, events ?? []) : null, [series, registry, events]);
+  const ext = useMemo(() => series && av ? { ...series, av, all: combineWithAv(series.global, av) } : null, [series, av]);
+  const hasAv = Boolean(av?.some(p => p.opened));
+  const visibleSeries = SERIES.filter(s => hasAv || ORIGINAL.includes(s.id));
   const start = series ? windowStart(period, series.global) : null;
-  const perf = useMemo(() => series && start ? { global: windowPerformance(series.global, start), pea: windowPerformance(series.pea, start), cto: windowPerformance(series.cto, start) } : null, [series, start]);
+  const perf = useMemo(() => ext && start ? { global: windowPerformance(ext.global, start), pea: windowPerformance(ext.pea, start), cto: windowPerformance(ext.cto, start), av: windowPerformance(ext.av, start), all: windowPerformance(ext.all, start) } : null, [ext, start]);
   const allPerf = useMemo(() => series ? { global: windowPerformance(series.global, series.global[0]!.date), pea: windowPerformance(series.pea, series.pea[0]!.date), cto: windowPerformance(series.cto, series.cto[0]!.date) } : null, [series]);
 
   const firstDate = moves[0]?.date ?? null;
@@ -180,12 +189,14 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
       global: mode === "value" ? g.value : perf.global[i] === null ? null : perf.global[i]! * 100,
       pea: mode === "value" ? series.pea[i]!.value : perf.pea[i] === null ? null : perf.pea[i]! * 100,
       cto: mode === "value" ? series.cto[i]!.value : perf.cto[i] === null ? null : perf.cto[i]! * 100,
+      av: !ext || !ext.av[i]!.opened ? null : mode === "value" ? ext.av[i]!.value : perf.av[i] === null ? null : perf.av[i]! * 100,
+      all: !ext ? null : mode === "value" ? ext.all[i]!.value : perf.all[i] === null ? null : perf.all[i]! * 100,
       snapGlobal: mode === "value" ? snapBy.get(g.date)?.total ?? null : null,
       snapPea: mode === "value" ? snapBy.get(g.date)?.pea ?? null : null,
       snapCto: mode === "value" ? snapBy.get(g.date)?.cto ?? null : null,
       carried: g.carried.length > 0,
     }]);
-  }, [series, start, perf, mode, snaps]);
+  }, [series, ext, start, perf, mode, snaps]);
 
   const incomplete = series ? series.global.filter(p => p.value === null && (!start || p.date >= start)) : [];
   const missingNames = [...new Set(incomplete.flatMap(p => p.missing))];
@@ -203,20 +214,20 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
   const last = series?.global.at(-1);
   const lastFresh = series ? [...series.global].reverse().find(p => p.value !== null && p.carried.length === 0) : undefined;
   const summary = (k: Key) => {
-    if (!series || !perf) return null;
-    const pts = series[k]; const i0 = pts.findIndex(p => p.date >= (start ?? ""));
-    return { value: pts.at(-1)?.value ?? null, perf: perf[k].at(-1) ?? null, startValue: i0 >= 0 ? pts[i0]!.value : null, gain: start ? periodGain(pts, start) : null, mwr: start ? periodMwr(pts, start) : null, total: totalGain(pts) };
+    if (!ext || !perf) return null;
+    const pts = k === "av" ? ext.av.filter(p => p.opened) : ext[k]; const i0 = pts.findIndex(p => p.date >= (start ?? ""));
+    return { value: pts.at(-1)?.value ?? null, perf: perf[k].at(-1) ?? null, startValue: i0 >= 0 ? pts[i0]!.value : null, gain: start ? periodGain(pts, start) : null, mwr: start ? periodMwr(pts, start) : null, total: totalGain(pts), split: k === "av" ? { invested: ext.av.at(-1)?.invested ?? null, cash: ext.av.at(-1)?.cash ?? null } : k === "all" ? { invested: ext.all.at(-1)?.value === null || ext.av.at(-1)?.invested === null ? null : ext.all.at(-1)!.value! - ext.all.at(-1)!.cash, cash: ext.all.at(-1)?.cash ?? null } : null };
   };
 
   return <section className="space-y-4 rounded-lg border border-border bg-surface p-4" aria-labelledby="evolution-title">
     <div className="flex flex-wrap items-end justify-between gap-3">
       <div><h2 id="evolution-title" className="text-lg font-semibold">Évolution du patrimoine</h2>
-        <p className="text-xs text-muted-foreground">PEA et CTO reconstitués à partir du grand livre, des transactions ETF et des cours de clôture historiques. Lecture seule.</p></div>
+        <p className="text-xs text-muted-foreground">PEA et CTO reconstitués à partir du grand livre, des transactions ETF et des cours de clôture historiques. Assurance-vie : valorisations saisies, affectations, intérêts et liquidités du contrat, sans cours quotidien ni valeur avant son ouverture. Lecture seule.</p></div>
       <Button size="sm" variant="ghost" onClick={() => void load()} disabled={loading || !moves.length}><RefreshCw className={loading ? "animate-spin" : ""} />Actualiser l’historique</Button>
     </div>
 
     <div className="flex flex-wrap gap-4">
-      <div role="group" aria-label="Enveloppes" className="flex flex-wrap gap-1">{SERIES.map(s => <Button key={s.id} size="sm" variant={shown.includes(s.id) ? "default" : "outline"} aria-pressed={shown.includes(s.id)} onClick={() => toggle(s.id)}><span className="size-2 rounded-full" style={{ background: s.color }} />{s.label}</Button>)}</div>
+      <div role="group" aria-label="Enveloppes" className="flex flex-wrap gap-1">{visibleSeries.map(s => <Button key={s.id} size="sm" variant={shown.includes(s.id) ? "default" : "outline"} aria-pressed={shown.includes(s.id)} onClick={() => toggle(s.id)}><span className="size-2 rounded-full" style={{ background: s.color }} />{s.label}</Button>)}</div>
       <div role="group" aria-label="Mode" className="flex gap-1">{([["value", "Valeur (€)"], ["perf", "Performance (%)"]] as const).map(([id, l]) => <Button key={id} size="sm" variant={mode === id ? "default" : "outline"} aria-pressed={mode === id} onClick={() => setMode(id)}>{l}</Button>)}</div>
       <Button size="sm" variant={compare ? "default" : "outline"} aria-pressed={compare} onClick={() => { setCompare(!compare); saveBench({ compare: !compare }); }}>Comparer aux indices</Button>
       <div role="group" aria-label="Période" className="flex flex-wrap gap-1">{PERIODS.map(p => <Button key={p.id} size="sm" variant={period === p.id ? "default" : "outline"} aria-pressed={period === p.id} onClick={() => setPeriod(p.id)}>{p.label}</Button>)}</div>
@@ -228,9 +239,10 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
     {loading && !data && <p className="text-sm text-muted-foreground">Récupération des cours historiques…</p>}
 
     {series && <>
-      <div className="grid gap-3 text-sm md:grid-cols-2 xl:grid-cols-3">{SERIES.filter(s => shown.includes(s.id)).map(s => { const x = summary(s.id); return <div key={s.id} className="space-y-2 rounded-md border border-border p-3">
+      <div className="grid gap-3 text-sm md:grid-cols-2 xl:grid-cols-3">{visibleSeries.filter(s => shown.includes(s.id)).map(s => { const x = summary(s.id); return <div key={s.id} className="space-y-2 rounded-md border border-border p-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2"><p className="text-xs text-muted-foreground">{s.label}</p>
           <p className="text-lg font-semibold tabular-nums">{x?.value === null || x?.value === undefined ? "Valorisation indisponible" : eur(x.value)}</p></div>
+        {x?.split && <p className="text-xs text-muted-foreground">Investi : {x.split.invested === null ? "indisponible" : eur(x.split.invested)} · Liquidités non investies : {x.split.cash === null ? "indisponible" : eur(x.split.cash)}</p>}
         <Indicator label="Performance des placements" method="TWR" pct={x?.perf ?? null} amount={x?.gain ?? null} accent="border-l-primary" />
         <Indicator label="Rendement de mon argent" method="MWR (TRI)" pct={x?.mwr ?? null} amount={x?.gain ?? null} accent="border-l-info" />
         <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border pt-2"><span className="text-xs text-muted-foreground">Plus-value totale</span>
@@ -260,8 +272,8 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
           <Tooltip contentStyle={{ background: "var(--popover)", border: "1px solid var(--border)", color: "var(--popover-foreground)" }} labelFormatter={(d, p) => `${fr(String(d))}${p?.[0]?.payload?.carried ? " · cours reporté" : ""}`} formatter={(v, n) => [v === null || v === undefined ? "—" : cmp ? Number(v).toFixed(2) : mode === "value" ? eur(Number(v)) : `${Number(v).toFixed(2)} %`, String(n)]} />
           {cmp && <Line dataKey="portfolio" name={`${targetLabel} (TWR, base 100)`} stroke="var(--chart-1)" strokeWidth={3} dot={false} connectNulls={false} isAnimationActive={false} />}
           {cmp && BENCHMARKS.filter(b => targetIds.includes(b.id)).map(b => <Line key={b.id} dataKey={b.id} name={`${b.label} (base 100)`} stroke={b.color} strokeWidth={1.5} strokeDasharray="5 3" dot={false} connectNulls={false} isAnimationActive={false} />)}
-          {!compare && SERIES.filter(s => shown.includes(s.id)).map(s => <Line key={s.id} type="linear" dataKey={s.id} name={`${s.label} — reconstitué`} stroke={s.color} strokeWidth={2} dot={false} connectNulls={false} isAnimationActive={false} />)}
-          {!compare && mode === "value" && SERIES.filter(s => shown.includes(s.id)).map(s => { const k = s.id === "global" ? "snapGlobal" : s.id === "pea" ? "snapPea" : "snapCto"; return <Line key={k} dataKey={k} name={`${s.label} — instantané enregistré`} stroke={s.color} strokeWidth={0} dot={{ r: 4, fill: s.color }} isAnimationActive={false} legendType="circle" />; })}
+          {!compare && visibleSeries.filter(s => shown.includes(s.id)).map(s => <Line key={s.id} type="linear" dataKey={s.id} name={`${s.label} — reconstitué`} stroke={s.color} strokeWidth={2} dot={false} connectNulls={false} isAnimationActive={false} />)}
+          {!compare && mode === "value" && SERIES.filter(s => shown.includes(s.id) && ORIGINAL.includes(s.id)).map(s => { const k = s.id === "global" ? "snapGlobal" : s.id === "pea" ? "snapPea" : "snapCto"; return <Line key={k} dataKey={k} name={`${s.label} — instantané enregistré`} stroke={s.color} strokeWidth={0} dot={{ r: 4, fill: s.color }} isAnimationActive={false} legendType="circle" />; })}
         </LineChart></ResponsiveContainer>
       </div>
       {cmp && <p className="text-xs text-muted-foreground">Comparaison en euros, base 100 au début de la période. Trait épais : compte ou portefeuille sélectionné (TWR existant, calculé séparément pour chaque compte et sur PEA + CTO cumulés pour Global, jamais par moyenne ; versements et retraits neutralisés, transferts internes compensés au niveau global). Comptes créés dans Gestion : performance de leurs valorisations datées, indisponible si un flux externe n’est pas documenté. Pointillés : ETF capitalisants cotés en euros représentant chaque indice (dividendes réinvestis, frais de gestion de l’ETF déduits) — {BENCHMARKS.map(b => `${b.label} : ${b.product}, ${b.symbol}, ${b.place}`).join(" ; ")}. Une date manquante reste vide, jamais interpolée. Les indices ne sont jamais intégrés à la valeur du patrimoine ni aux allocations.</p>}

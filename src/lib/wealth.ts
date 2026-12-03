@@ -9,6 +9,9 @@ export const accountSchema = z.object({ id: z.string().min(1), name: z.string().
 export const assetClassSchema = z.object({ id: z.string().min(1), name: z.string().trim().min(1), parent: z.string().nullable(), target: pctSchema });
 export const mappingSchema = z.object({ accountId: z.string().min(1), classId: z.string().min(1), target: pctSchema });
 const iso = z.string().datetime();
+/** Snapshot of the global targets (accounts, classes, account × class) kept in the append-only target history. */
+export const targetSetSchema = z.object({ accounts: z.array(z.object({ id: z.string(), target: pctSchema })), classes: z.array(z.object({ id: z.string(), target: pctSchema })), mapping: z.array(mappingSchema) });
+export type TargetSet = z.infer<typeof targetSetSchema>;
 /** Market data is kept apart from the position itself: quantities are never touched by updates. */
 const quoteSource = z.object({ provider: z.enum(["yahoo", "euronext"]), symbol: z.string(), exchange: z.string(), fallback: z.boolean() });
 export const marketSchema = z.object({
@@ -35,6 +38,7 @@ export const holdingSchema = z.object({
 export const wealthSchema = z.object({
   version: z.literal(1), accounts: z.array(accountSchema).min(1), classes: z.array(assetClassSchema).min(1),
   mapping: z.array(mappingSchema), holdings: z.array(holdingSchema), updatedAt: z.string().datetime().nullable(),
+  targetHistory: z.array(z.object({ id: z.string().min(1), at: iso, before: z.lazy(() => targetSetSchema), after: z.lazy(() => targetSetSchema) })).optional(),
   marketMeta: z.object({ lastSuccess: iso.nullable(), lastFailure: iso.nullable(), lastError: z.string().nullable(), lastAttempt: iso.nullable(), fxDate: date.nullable() }).optional(),
 });
 export type Account = z.infer<typeof accountSchema>;

@@ -1,13 +1,16 @@
 import { readCompleteBackup } from "./backup-restoration";
 import { atomicLocalWrite, snapshot, type LocalStorageAccess } from "./local-transaction";
-import { validateRegistry, readRegistry, visibleInstruments, emptyRegistry, deletionBlockers, REGISTRY_KEY, type FinancialRegistry } from "./financial-registry";
+import { registryChanges, validateRegistry, readRegistry, visibleInstruments, emptyRegistry, deletionBlockers, REGISTRY_KEY, type FinancialRegistry } from "./financial-registry";
 import { assertNoNewIdentityIssues } from "./business-guards";
 
 /** Recheck current browser references, download verified complete backup, then journal only the independent registry. */
 export function writeRegistry(storage: LocalStorageAccess, update: (r: FinancialRegistry) => FinancialRegistry, expected: Record<string, string | null>, download: (content: string, name: string) => void) {
   const safety = readCompleteBackup(storage);
   const before = readRegistry(storage);
-  const next = validateRegistry(update(before), safety.backup.portfolio, safety.backup.wealth, true);
+  const updated = update(before);
+  const at = new Date().toISOString();
+  const next = validateRegistry({ ...updated, journal: [...(before.journal ?? []), ...registryChanges(before, updated, at)] }, safety.backup.portfolio, safety.backup.wealth, true);
+  if ((before.journal ?? []).some((j, k) => JSON.stringify(next.journal?.[k]) !== JSON.stringify(j))) throw new Error("Le journal des modifications serait altéré : refusé.");
   const p = safety.backup.portfolio, w = safety.backup.wealth;
   assertNoNewIdentityIssues({ p, w, r: before }, { p, w, r: next });
   for (const i of next.instruments.filter(x => x.legacyRef)) {

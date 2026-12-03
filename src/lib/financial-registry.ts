@@ -27,7 +27,14 @@ export const valuationSchema = z.object({
   origin: z.enum(["manual", "quote"]), externalFlow: z.number().finite().nullable(),
   quote: z.object({ price: z.number().positive(), currency, symbol: z.string(), exchange: z.string(), fxRate: z.number().positive(), fxDate: date }).strict().nullable(),
 }).strict();
-export const registrySchema = z.object({ version: z.literal(1), accounts: z.array(financialAccountSchema), instruments: z.array(financialInstrumentSchema), valuations: z.array(valuationSchema) }).strict().superRefine((r, ctx) => {
+/** Append-only trace of account/instrument changes made in Gestion (before/after copies). Optional for older backups. */
+export const registryJournalSchema = z.object({
+  id: z.string().min(1), at: z.string().datetime(), kind: z.enum(["account", "instrument"]), itemId: z.string().min(1),
+  action: z.enum(["creation", "modification", "activation", "desactivation", "suppression"]),
+  before: z.record(z.string(), z.unknown()).nullable(), after: z.record(z.string(), z.unknown()).nullable(),
+}).strict();
+export type RegistryJournalEntry = z.infer<typeof registryJournalSchema>;
+export const registrySchema = z.object({ version: z.literal(1), accounts: z.array(financialAccountSchema), instruments: z.array(financialInstrumentSchema), valuations: z.array(valuationSchema), journal: z.array(registryJournalSchema).optional() }).strict().superRefine((r, ctx) => {
   const issue = (message: string) => ctx.addIssue({ code: "custom", message });
   for (const items of [r.accounts, r.instruments, r.valuations]) if (new Set(items.map(x => x.id)).size !== items.length) issue("Identifiants dupliqués.");
   const activeValues = r.valuations.filter(v => !r.valuations.some(x => x.supersedes === v.id));
@@ -253,4 +260,24 @@ export function withLinkedSupports(r: FinancialRegistry, w: Wealth, date: string
   });
   const extra = [...supports, ...cash];
   return extra.length ? { ...w, holdings: [...w.holdings, ...extra] } : w;
+}
+
+/** Journal lines for every account/instrument that differs between two registry versions. */
+export function registryChanges(before: FinancialRegistry, next: FinancialRegistry, at: string): RegistryJournalEntry[] {
+  const out: RegistryJournalEntry[] = [];
+  const diff = <T extends { id: string; active: boolean }>(kind: "account" | "instrument", a: T[], b: T[]) => {
+    for (const n of b) {
+      const o = a.find(x => x.id === n.id);
+      if (o && JSON.stringify(o) === JSON.stringify(n)) continue;
+      const action = !o ? "creation" : o.active !== n.active && JSON.stringify({ ...o, active: n.active }) === JSON.stringify(n) ? (n.active ? "activation" : "desactivation") : "modification";
+      out.push({ id: `${at}:${kind}:${n.id}`, at, kind, itemId: n.id, action, before: o ? { ...o } : null, after: { ...n } });
+    }
+    for (const o of a) if (!b.some(x => x.id === o.id)) out.push({ id: `${at}:${kind}:${o.id}`, at, kind, itemId: o.id, action: "suppression", before: { ...o }, after: null });
+  };
+  diff("account", before.accounts, next.accounts); diff("instrument", before.instruments, next.instruments);
+  return out;
+}
+/** Last change date of an account or instrument, from the journal (null when changed before the journal existed). */
+export function lastChange(r: FinancialRegistry, kind: "account" | "instrument", id: string) {
+  return [...(r.journal ?? [])].reverse().find(j => j.kind === kind && j.itemId === id)?.at ?? null;
 }

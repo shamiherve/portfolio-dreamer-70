@@ -1,0 +1,98 @@
+import { useState } from "react";
+import { Pencil } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { downloadJson } from "@/components/portfolio/target-editor";
+import { snapshot } from "@/lib/local-transaction";
+import { notifyLocalData } from "@/lib/local-data-events";
+import { targetIssues, WEALTH_KEY, type Wealth, type TargetSet } from "@/lib/wealth";
+import { currentTargets, writeWealthTargets, writeEtfTargets } from "@/lib/target-change";
+import type { Portfolio } from "@/lib/portfolio";
+import { PORTFOLIO_KEY } from "@/lib/portfolio";
+
+const input = "w-24 rounded-md border border-input bg-surface px-2 py-1 text-right font-mono text-sm";
+const num = (s: string) => { const n = Number(s.replace(",", ".").trim()); return s.trim() === "" || !Number.isFinite(n) ? NaN : n; };
+const fmt = (n: number) => `${n.toLocaleString("fr-FR", { maximumFractionDigits: 2 })} %`;
+const when = (at: string) => new Date(at).toLocaleString("fr-FR");
+
+/** Explicit edit form for the global targets: confirmation, 100 % checks, backup before write, append-only history. */
+export function WealthTargetForm({ wealth }: { wealth: Wealth }) {
+  const [draft, setDraft] = useState<Record<string, string> | null>(null);
+  const [expected, setExpected] = useState<Record<string, string | null> | null>(null);
+  const [ok, setOk] = useState(false); const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
+  const base = currentTargets(wealth);
+  const key = { a: (id: string) => `a:${id}`, c: (id: string) => `c:${id}`, m: (a: string, c: string) => `m:${a}|${c}` };
+  function open() {
+    const d: Record<string, string> = {};
+    base.accounts.forEach(a => d[key.a(a.id)] = String(a.target)); base.classes.forEach(c => d[key.c(c.id)] = String(c.target)); base.mapping.forEach(m => d[key.m(m.accountId, m.classId)] = String(m.target));
+    setDraft(d); setExpected(snapshot(localStorage)); setOk(false); setMsg(""); setErr("");
+  }
+  const next: TargetSet | null = draft && {
+    accounts: base.accounts.map(a => ({ id: a.id, target: num(draft[key.a(a.id)] ?? "") })), classes: base.classes.map(c => ({ id: c.id, target: num(draft[key.c(c.id)] ?? "") })),
+    mapping: base.mapping.map(m => ({ ...m, target: num(draft[key.m(m.accountId, m.classId)] ?? "") })),
+  };
+  const invalid = next ? [...next.accounts, ...next.classes, ...next.mapping].some(x => Number.isNaN(x.target) || x.target < 0 || x.target > 100) : false;
+  const issues = next && !invalid ? targetIssues({ ...wealth, accounts: wealth.accounts.map(a => ({ ...a, target: next.accounts.find(x => x.id === a.id)!.target })), classes: wealth.classes.map(c => ({ ...c, target: next.classes.find(x => x.id === c.id)!.target })), mapping: next.mapping }) : [];
+  const changed = next && JSON.stringify(next) !== JSON.stringify(base);
+  function save() {
+    if (!next || !expected) return;
+    try { writeWealthTargets(localStorage, next, expected, downloadJson); notifyLocalData([WEALTH_KEY]); setDraft(null); setMsg("Objectifs enregistrés. Sauvegarde complète téléchargée ; écarts et propositions recalculés, dénominateur des scores inchangé."); }
+    catch (e) { setErr(e instanceof Error ? e.message : "Enregistrement refusé."); }
+  }
+  const field = (k: string) => draft && <input aria-label={k} inputMode="decimal" className={input} value={draft[k] ?? ""} onChange={e => { setDraft({ ...draft, [k]: e.target.value }); setOk(false); }} />;
+  const name = (list: { id: string; name: string }[], id: string) => list.find(x => x.id === id)?.name ?? id;
+  return <section className="space-y-3 border-t border-border pt-6" aria-label="Modifier les objectifs">
+    <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="font-semibold">Modifier les objectifs</h2>{!draft && <Button variant="outline" onClick={open}><Pencil />Modifier les objectifs</Button>}</div>
+    {msg && <p role="status" className="text-sm">{msg}</p>}
+    {draft && next && <div className="space-y-4 rounded-md border border-border p-4 text-sm">
+      <p className="text-xs text-muted-foreground">Seuls les pourcentages changent. Rien n’est modifié avant votre confirmation ; les opérations et valorisations passées ne sont jamais recalculées rétroactivement.</p>
+      <div className="grid gap-4 md:grid-cols-2">
+        <div className="space-y-1"><h3 className="font-medium">Par compte</h3>{wealth.accounts.map(a => <label key={a.id} className="flex items-center justify-between gap-2">{a.name}{field(key.a(a.id))}</label>)}</div>
+        <div className="space-y-1"><h3 className="font-medium">Par classe d’actifs</h3>{wealth.classes.map(c => <label key={c.id} className="flex items-center justify-between gap-2">{c.name}{field(key.c(c.id))}</label>)}</div>
+      </div>
+      <div className="space-y-1"><h3 className="font-medium">Répartition compte × classe</h3>{wealth.mapping.map(m => <label key={`${m.accountId}|${m.classId}`} className="flex items-center justify-between gap-2">{name(wealth.accounts, m.accountId)} · {name(wealth.classes, m.classId)}{field(key.m(m.accountId, m.classId))}</label>)}</div>
+      {invalid && <p role="alert" className="text-xs text-destructive">Chaque objectif doit être un nombre entre 0 et 100.</p>}
+      {issues.map(i => <p key={i} role="alert" className="text-xs text-destructive">{i}</p>)}
+      {changed && !invalid && !issues.length && <ul className="text-xs">{[...next.accounts.map(x => [name(wealth.accounts, x.id), base.accounts.find(b => b.id === x.id)!.target, x.target] as const), ...next.classes.map(x => [name(wealth.classes, x.id), base.classes.find(b => b.id === x.id)!.target, x.target] as const)].filter(([, a, b]) => a !== b).map(([n, a, b]) => <li key={n}>{n} : {fmt(a)} → {fmt(b)}</li>)}</ul>}
+      <label className="flex items-start gap-2"><Checkbox checked={ok} disabled={!changed || invalid || issues.length > 0} onCheckedChange={c => setOk(c === true)} aria-label="Confirmer les objectifs" /><span>Je confirme ces nouveaux objectifs.</span></label>
+      {err && <p role="alert" className="text-xs text-destructive">{err}</p>}
+      <div className="flex gap-2"><Button disabled={!ok || !changed || invalid || issues.length > 0} onClick={save}>Sauvegarder puis enregistrer</Button><Button variant="outline" onClick={() => setDraft(null)}>Annuler</Button></div>
+    </div>}
+    <details className="text-sm"><summary className="cursor-pointer font-medium">Historique des objectifs ({wealth.targetHistory?.length ?? 0})</summary>
+      {!wealth.targetHistory?.length ? <p className="mt-2 text-xs text-muted-foreground">Aucune modification depuis l’activation de l’historique : objectifs d’origine.</p>
+        : <ul className="mt-2 space-y-2 text-xs">{[...wealth.targetHistory].reverse().map(h => <li key={h.id} className="border-t border-border/60 pt-2"><p className="font-medium">{when(h.at)}</p>
+          {[...h.after.accounts.map(x => [name(wealth.accounts, x.id), h.before.accounts.find(b => b.id === x.id)?.target, x.target] as const), ...h.after.classes.map(x => [name(wealth.classes, x.id), h.before.classes.find(b => b.id === x.id)?.target, x.target] as const), ...h.after.mapping.map(x => [`${name(wealth.accounts, x.accountId)} · ${name(wealth.classes, x.classId)}`, h.before.mapping.find(b => b.accountId === x.accountId && b.classId === x.classId)?.target, x.target] as const)].filter(([, a, b]) => a !== b).map(([n, a, b]) => <p key={n}>{n} : {a === undefined ? "—" : fmt(a)} → {fmt(b)}</p>)}
+        </li>)}</ul>}
+    </details>
+  </section>;
+}
+
+/** ETF weights: same protections, history kept in the existing dated target versions. */
+export function EtfTargetForm({ portfolio }: { portfolio: Portfolio }) {
+  const [draft, setDraft] = useState<Record<string, string> | null>(null);
+  const [expected, setExpected] = useState<Record<string, string | null> | null>(null);
+  const [ok, setOk] = useState(false); const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
+  const weights = draft ? portfolio.positions.map(p => ({ id: p.id, weight: num(draft[p.id] ?? "") })) : [];
+  const invalid = weights.some(w => Number.isNaN(w.weight) || w.weight < 0 || w.weight > 100);
+  const total = weights.reduce((s, w) => s + (Number.isNaN(w.weight) ? 0 : w.weight), 0);
+  const off = Math.abs(total - 100) > 0.01;
+  const changed = draft && portfolio.positions.some(p => weights.find(w => w.id === p.id)?.weight !== p.target);
+  function save() {
+    if (!expected) return;
+    try { writeEtfTargets(localStorage, weights, expected, downloadJson); notifyLocalData([PORTFOLIO_KEY]); setDraft(null); setMsg("Pondérations enregistrées et ajoutées à l’historique. Sauvegarde complète téléchargée."); }
+    catch (e) { setErr(e instanceof Error ? e.message : "Enregistrement refusé."); }
+  }
+  return <section className="space-y-3" aria-label="Modifier les pondérations ETF">
+    <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="font-medium">Modifier les pondérations</h2>{!draft && <Button variant="outline" size="sm" onClick={() => { setDraft(Object.fromEntries(portfolio.positions.map(p => [p.id, String(p.target)]))); setExpected(snapshot(localStorage)); setOk(false); setErr(""); setMsg(""); }}><Pencil />Modifier les pondérations</Button>}</div>
+    {msg && <p role="status" className="text-sm">{msg}</p>}
+    {draft && <div className="space-y-3 rounded-md border border-border p-4 text-sm">
+      {portfolio.positions.map(p => <label key={p.id} className="flex items-center justify-between gap-2">{p.name}<input aria-label={p.name} inputMode="decimal" className={input} value={draft[p.id] ?? ""} onChange={e => { setDraft({ ...draft, [p.id]: e.target.value }); setOk(false); }} /></label>)}
+      <p className={off ? "text-destructive" : ""}>Total : {fmt(total)}{off ? " — doit être 100 %" : ""}</p>
+      {invalid && <p role="alert" className="text-xs text-destructive">Chaque pondération doit être un nombre entre 0 et 100.</p>}
+      <p className="text-xs text-muted-foreground">Achat uniquement, aucune vente proposée, parts entières sur le PEA : règles inchangées.</p>
+      <label className="flex items-start gap-2"><Checkbox checked={ok} disabled={!changed || invalid || off} onCheckedChange={c => setOk(c === true)} aria-label="Confirmer les pondérations" /><span>Je confirme ces nouvelles pondérations.</span></label>
+      {err && <p role="alert" className="text-xs text-destructive">{err}</p>}
+      <div className="flex gap-2"><Button disabled={!ok || !changed || invalid || off} onClick={save}>Sauvegarder puis enregistrer</Button><Button variant="outline" onClick={() => setDraft(null)}>Annuler</Button></div>
+    </div>}
+  </section>;
+}
