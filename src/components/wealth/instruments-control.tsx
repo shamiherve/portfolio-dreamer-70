@@ -14,6 +14,8 @@ import { useFinancialRegistry } from "@/lib/use-financial-registry";
 import { visibleAccounts, registryLines, latestValuation } from "@/lib/financial-registry";
 import { identityIssues } from "@/lib/business-guards";
 import { Link } from "@tanstack/react-router";
+import { useLocalRecord } from "@/lib/use-local-record";
+import { LEDGER_KEY, emptyLedger, ledgerSchema } from "@/lib/ledger";
 
 const ts = (s: string | null | undefined) => s ? new Date(s).toLocaleString("fr-FR", { timeZone: "Europe/Paris" }) : "—";
 const META = { verified: "Vérifié", corrected: "Corrigé automatiquement", manual: "Vérification manuelle requise", none: "Aucune donnée de marché" } as const;
@@ -27,6 +29,7 @@ export function InstrumentsControl() {
   const { portfolio, hydrated } = usePortfolio();
   const { wealth, hydrated: wh, error, commit } = useWealth();
   const { registry, ready: rr, error: re } = useFinancialRegistry();
+  const ledger = useLocalRecord(LEDGER_KEY, emptyLedger, raw => ledgerSchema.parse(raw), "Grand livre illisible.");
   const market = useMarket(wealth, wh && !error, commit);
   const [filters, setFilters] = useState({ account: "", exchange: "", provider: "", status: "" });
   const [sort, setSort] = useState<keyof Row>("name");
@@ -34,9 +37,10 @@ export function InstrumentsControl() {
   const accName = (id: string) => visibleAccounts(registry, wealth).find(a => a.id === id)?.name ?? wealth.accounts.find(a => a.id === id)?.name ?? id;
   const rows: Row[] = useMemo(() => [
     ...portfolio.positions.map(p => ({ id: `etf:${p.id}`, name: p.name, isin: p.isin, ticker: "", exchange: "Euronext Paris", account: accName("pea"), currency: "EUR", price: p.price, value: p.quantity * (p.price ?? 0), provider: p.priceSource === "euronext" ? PROV.euronext : PROV.manual, updated: p.quoteUpdatedAt ?? p.priceDate, meta: "verified" as const, quote: (p.priceSource === "euronext" ? "ok" : "manual") as Row["quote"] })),
-    ...wealth.holdings.map(h => { const m = marketOf(h); return { id: h.id, name: h.name, isin: h.isin, ticker: h.ticker, exchange: h.exchange, account: accName(h.accountId), currency: h.currency, price: h.kind === "value" ? null : h.price, value: holdingValue(h), provider: h.kind === "value" ? PROV.manual : m.priceMode === "manual" ? PROV.manual : PROV[m.provider], updated: m.quote?.timestamp ?? h.priceDate, meta: m.status, quote: m.quoteStatus, h }; }),
-    ...registry.instruments.filter(i => !i.legacyRef).map(i => { const v = latestValuation(registry, i.id, new Date().toISOString().slice(0, 10)); const included = registryLines(registry, wealth, new Date().toISOString().slice(0, 10)).some(l => l.instrument.id === i.id); return { id: i.id, name: i.name, isin: i.isin, ticker: v?.quote?.symbol ?? i.ticker, exchange: v?.quote?.exchange ?? i.exchange, account: accName(i.accountId), currency: i.currency, price: v?.quote?.price ?? null, value: included ? v?.value ?? 0 : 0, provider: v?.origin === "quote" ? "Cours vérifié (Gestion)" : PROV.manual, updated: v?.date ?? null, meta: "manual" as const, quote: (v ? "manual" : "none") as Row["quote"] }; }),
-  ], [portfolio, wealth, registry]); // eslint-disable-line react-hooks/exhaustive-deps
+    // Same rule as Gestion: an envelope placeholder (outside PEA/CTO) with no value is a target slot, not a held instrument.
+    ...wealth.holdings.filter(h => h.accountId === "pea" || h.accountId === "cto" || holdingValue(h) > 0).map(h => { const m = marketOf(h); return { id: h.id, name: h.name, isin: h.isin, ticker: h.ticker, exchange: h.exchange, account: accName(h.accountId), currency: h.currency, price: h.kind === "value" ? null : h.price, value: holdingValue(h), provider: h.kind === "value" ? PROV.manual : m.priceMode === "manual" ? PROV.manual : PROV[m.provider], updated: m.quote?.timestamp ?? h.priceDate, meta: m.status, quote: m.quoteStatus, h }; }),
+    ...registry.instruments.filter(i => !i.legacyRef).map(i => { const v = latestValuation(registry, i.id, new Date().toISOString().slice(0, 10)); const line = registryLines(registry, wealth, new Date().toISOString().slice(0, 10), ledger.value.events).find(l => l.instrument.id === i.id); const included = Boolean(line); return { id: i.id, name: i.name, isin: i.isin, ticker: v?.quote?.symbol ?? i.ticker, exchange: v?.quote?.exchange ?? i.exchange, account: accName(i.accountId), currency: i.currency, price: v?.quote?.price ?? null, value: included ? line?.value ?? 0 : 0, provider: v?.origin === "quote" ? "Cours vérifié (Gestion)" : PROV.manual, updated: v?.date ?? null, meta: "manual" as const, quote: (v ? "manual" : "none") as Row["quote"] }; }),
+  ], [portfolio, wealth, registry, ledger.value]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!hydrated || !wh || !rr) return <p className="p-8">Chargement des données locales…</p>;
   const shown = rows.filter(r => (!filters.account || r.account === filters.account) && (!filters.exchange || r.exchange === filters.exchange) && (!filters.provider || r.provider === filters.provider) && (!filters.status || META[r.meta] === filters.status || QS[r.quote] === filters.status))
     .sort((a, b) => String(a[sort] ?? "").localeCompare(String(b[sort] ?? ""), "fr", { numeric: true }));
