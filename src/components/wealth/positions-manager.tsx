@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Pencil, Plus, Save, Trash2 } from "lucide-react";
+import { Pencil, Plus, Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { usePortfolio } from "@/lib/use-portfolio";
 import { useWealth } from "@/lib/use-wealth";
@@ -78,12 +78,12 @@ export function PositionsManager() {
         <td className="px-2 py-2 font-mono">{etf ? (etf.price ?? "—") : h?.kind === "value" ? "—" : (h?.price ?? "—")}</td>
         <td className="px-2 py-2">{etf ? "EUR" : h?.currency}</td><td className="px-2 py-2">{l.date ? new Date(l.date).toLocaleDateString("fr-FR") : "—"}</td>
         <td className="px-2 py-2 font-mono">{l.value === null ? "Indisponible" : eur(l.value)}</td>
-        <td className="px-2 py-2 text-right">{etf ? <Link to="/" className="text-xs underline">Gérer</Link> : h && <span className="inline-flex gap-1"><Button size="icon" variant="ghost" aria-label={`Modifier ${l.name}`} onClick={() => setEditing(h)}><Pencil /></Button><Button size="icon" variant="ghost" aria-label={`Supprimer ${l.name}`} onClick={() => { if (confirm(`Supprimer « ${l.name} » ?`)) { commit(w => ({ ...w, holdings: w.holdings.filter(x => x.id !== h.id) })); setMsg("Position supprimée."); } }}><Trash2 /></Button></span>}</td>
+        <td className="px-2 py-2 text-right">{etf ? <Link to="/" className="text-xs underline">Gérer</Link> : h && <span className="inline-flex gap-1"><Button size="icon" variant="ghost" aria-label={`Modifier ${l.name}`} onClick={() => setEditing(h)}><Pencil /></Button></span>}</td>
       </tr>; })}</tbody>
       <tfoot><tr><td colSpan={8} className="px-2 py-2 font-medium">Total des positions individuelles{lines.some(l => l.value === null) ? " connues (incomplet)" : ""}</td><td className="px-2 py-2 font-mono font-medium">{eur(lines.reduce((s, l) => s + (l.value ?? 0), 0))}</td><td /></tr></tfoot>
     </table></div>
     <p className="text-xs text-muted-foreground">Les ETF sont consultables dans le Portefeuille ETF ; les nouveaux supports ci-dessous proviennent de Gestion.</p>
     <Button asChild variant="link" className="p-0"><Link to="/">Consulter les ETF détenus</Link></Button>
-    <AdditionalFinancial wealth={wealth} />
+    <AdditionalFinancial wealth={wealth} showHistory={false} />
   </main>;
 }

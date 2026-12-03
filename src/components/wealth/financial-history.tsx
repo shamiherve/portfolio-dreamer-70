@@ -15,8 +15,8 @@ export function FinancialHistory({ registry, wealth, events }: { registry: Finan
   const id = accounts.some(a => a.id === selected) ? selected : accounts[0]?.id;
   if (!id) return null;
   const rows = buildAccountHistory(registry, id, events);
-  return <section className="space-y-3 border-y border-border py-4" aria-label="Historique des nouveaux supports">
-    <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-semibold">Historique des nouveaux supports</h2><div className="flex flex-wrap gap-2">
+  return <section className="space-y-3 border-y border-border py-4" aria-label="Évolution des comptes ajoutés">
+    <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-semibold">Évolution des comptes ajoutés</h2><div className="flex flex-wrap gap-2">
       <select aria-label="Compte de l’historique manuel" className={field} value={id} onChange={e => setSelected(e.target.value)}>{accounts.map(a => <option key={a.id} value={a.id}>{a.name}{!a.active ? " (inactif)" : ""}</option>)}</select>
       <Button variant={mode === "value" ? "default" : "outline"} size="sm" onClick={() => setMode("value")}>Valeur (€)</Button><Button variant={mode === "performance" ? "default" : "outline"} size="sm" onClick={() => setMode("performance")}>Performance (%)</Button>
     </div></div>
