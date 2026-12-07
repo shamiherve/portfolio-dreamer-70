@@ -88,7 +88,8 @@ describe("Dynamic financial management without altering frozen portfolio", () =>
     const result = { id: i.id, error: null, quote: { price: 60, currency: "EUR", timestamp: now }, resolution: { status: "verified" as const, provider: "yahoo" as const, symbol: "TTE.PA", verified: { name: "TotalEnergies", isin: i.isin, ticker: "TTE", exchange: "Euronext Paris", currency: "EUR" }, corrections: [], candidates: [], issues: [] } };
     const v = valuationFromQuote(i, result, null, now, "q1"); expect(v.value).toBe(120); expect(v.externalFlow).toBeNull();
     expect(v.quote?.provider).toBe("yahoo"); expect(v.quote?.fetchedAt).toBe(now); expect(valuationSourceLabel(v)).toBe("Cours automatique — Yahoo Finance");
-    const { provider: _p, fetchedAt: _f, ...legacyQuote } = v.quote!; void _p; void _f;
+    expect(v.quote?.marketAt).toBe(now);
+    const { provider: _p, fetchedAt: _f, marketAt: _m, ...legacyQuote } = v.quote!; void _p; void _f; void _m;
     expect(valuationSourceLabel(valuationSchema.parse({ ...v, quote: legacyQuote }))).toBe("Automatique — fournisseur non enregistré");
     expect(valuationSourceLabel({ origin: "manual", quote: null })).toBe("Valorisation manuelle");
     expect(() => valuationFromQuote(i, { ...result, quote: null }, null, now, "q2")).toThrow();

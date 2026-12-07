@@ -12,6 +12,7 @@ import { field } from "./shared";
 import { QuoteStatusPanel } from "./quote-status";
 import { useFinancialRegistry } from "@/lib/use-financial-registry";
 import { visibleAccounts, latestValuation, valuationSourceLabel } from "@/lib/financial-registry";
+import { controlSheet, CONTROL_STATUS, type Identity } from "@/lib/instrument-control";
 import { identityIssues } from "@/lib/business-guards";
 import { Link } from "@tanstack/react-router";
 import { useLocalRecord } from "@/lib/use-local-record";
@@ -23,6 +24,9 @@ const ts = (s: string | null | undefined) => s ? new Date(s).toLocaleString("fr-
 const META = { verified: "Vérifié", corrected: "Corrigé automatiquement", manual: "Vérification manuelle requise", none: "Aucune donnée de marché" } as const;
 const QS = { ok: "À jour", stale: "Cours ancien", review: "Variation à confirmer", error: "Erreur — dernier cours conservé", manual: "Cours manuel", auto: "Cours automatique", none: "—" } as const;
 const PROV = { yahoo: "Yahoo Finance", manual: "Saisie manuelle", none: "Aucune", euronext: "Euronext" } as const;
+const ident = (o: Identity) => `${o.name} · ${o.isin || "ISIN —"} · ${o.ticker || "ticker —"} · ${o.exchange || "place —"} · ${o.currency}`;
+const day = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("fr-FR", { timeZone: "UTC" });
+const SHEET_TONE = { verified: "text-success", review: "text-warning", manual: "text-warning", unavailable: "text-muted-foreground" } as const;
 const tone = (s: string) => s === "verified" || s === "ok" || s === "auto" ? "text-success" : s === "corrected" || s === "stale" || s === "review" || s === "manual" ? "text-warning" : s === "error" ? "text-destructive" : "text-muted-foreground";
 
 interface Row { id: string; name: string; isin: string; ticker: string; exchange: string; account: string; currency: string; price: number | null; value: number | null; provider: string; updated: string | null; meta: keyof typeof META; quote: keyof typeof QS; h?: Holding }
@@ -96,6 +100,21 @@ export function InstrumentsControl() {
           <Button size="sm" variant="outline" onClick={() => { const s = symbolDraft[h.id]?.toUpperCase() || null; save(w => setMarketOption(w, h.id, { userSymbol: s })); void market.refresh([h.id], { [h.id]: s }); }}>Confirmer le symbole</Button>
           <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={m.priceMode === "manual"} onChange={e => save(w => setMarketOption(w, h.id, { priceMode: e.target.checked ? "manual" : "auto" }))} />Cours manuel (les cours automatiques sont affichés mais jamais appliqués)</label>
         </div>}
+      </article>; })}
+      {registry.instruments.filter(i => !i.legacyRef).map(i => { const c = controlSheet(registry, i, new Date().toISOString().slice(0, 10)); const item = "text-xs text-muted-foreground"; return <article key={i.id} className="space-y-2 rounded-lg border border-border bg-surface p-4 text-sm" aria-label={`Contrôle ${c.name}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-medium">{c.name}{!c.active && <span className="ml-2 text-xs font-normal text-muted-foreground">(désactivé)</span>}</h3><span className={`text-xs font-medium ${SHEET_TONE[c.status]}`}>{CONTROL_STATUS[c.status]}</span></div>
+        <p className="text-xs text-muted-foreground">{c.statusNote}</p>
+        <div className="grid gap-3 md:grid-cols-2">
+          <div><p className={item}>Données saisies à l’origine</p><p className="font-mono text-xs">{c.original ? `${ident(c.original)} — créé le ${ts(c.originalAt)}` : "Non enregistrées (fiche créée avant le journal des modifications)"}</p><p className="font-mono text-xs text-muted-foreground">Fiche actuelle : {ident(c.current)}</p></div>
+          <div><p className={item}>Données vérifiées</p><p className="font-mono text-xs">{c.verified ? `${c.verified.isin || "ISIN —"} · ${c.verified.symbol || "symbole —"} · ${c.verified.exchange || "place —"} · ${c.verified.currency}` : "Aucune vérification de marché enregistrée"}</p></div>
+          <div><p className={item}>Source et symbole fournisseur</p><p>{c.source}{c.symbol ? ` · ${c.symbol}` : ""}</p></div>
+          <div><p className={item}>Dernière cotation valide</p><p>{c.quote ? `${c.quote.price.toLocaleString("fr-FR", { maximumFractionDigits: 4 })} ${c.quote.currency} · ${c.quote.marketAt ? `marché ${ts(c.quote.marketAt)}` : `séance du ${day(c.quote.date)} (heure de marché non enregistrée)`}` : "Aucune cotation enregistrée"}</p></div>
+          <div><p className={item}>Récupération</p><p>{c.fetchedAt ? ts(c.fetchedAt) : c.quote ? `Heure de récupération non enregistrée — valorisation inscrite le ${ts(c.recordedAt)}` : c.recordedAt ? `Saisie le ${ts(c.recordedAt)}` : "—"}</p></div>
+          <div><p className={item}>Change</p><p>{c.fx ? `${c.fx.rate.toLocaleString("fr-FR", { minimumFractionDigits: 6, maximumFractionDigits: 6 })} € pour 1 ${c.fx.currency} · BCE du ${day(c.fx.date)}` : c.quote ? "Non applicable (cotation en euros)" : "Non applicable"}</p></div>
+          <div><p className={item}>État de la valorisation</p><p>{c.valuation === "auto" ? "Automatique" : c.valuation === "manual" ? "Manuelle" : "Aucune valorisation enregistrée"}{c.value !== null && c.valueDate ? ` · ${eur(c.value)} au ${day(c.valueDate)}` : ""} · fiche en mode {i.mode === "auto" ? "automatique" : "manuel"}</p></div>
+        </div>
+        <div><p className={item}>Corrections</p>{c.corrections.length ? <ul className="list-disc pl-5 text-xs">{c.corrections.map((x, n) => <li key={n}>{ts(x.at)} — {x.label}{x.changes.length > 0 && " : "}{x.changes.map(ch => `${ch.field} « ${ch.from} » → « ${ch.to} »`).join(" ; ")}</li>)}</ul> : <p className="text-xs">Aucune correction enregistrée</p>}</div>
+        <Button asChild variant="link" size="sm" className="h-auto p-0"><Link to="/gestion" search={{ instrument: i.id }}>Ouvrir la fiche dans Gestion</Link></Button>
       </article>; })}
       <Button asChild variant="link" className="p-0"><Link to="/gestion">Gérer les nouveaux instruments et leurs valorisations</Link></Button>
       <p className="text-xs text-muted-foreground">Pour corriger la place de cotation, l’ISIN ou la devise d’une ligne, utilisez « Modifier » dans Positions individuelles puis actualisez.</p>

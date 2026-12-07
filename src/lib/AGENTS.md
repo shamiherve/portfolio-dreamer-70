@@ -3,3 +3,4 @@
 
 - Automatic registry valuations store the optional quote provider and retrieval time; older quote valuations without it are labelled as unrecorded, never back-filled, so the source shown is always the one actually used.
 - Curve history listings come from history-instruments.ts: ETF and older holdings keep their own resolution, any other PEA/CTO instrument is resolved from its registry sheet (latest automatic valuation's listing, else ticker + known venue), never guessed; this lets instruments created in Gestion join CTO/Global curves without code changes or double counting.
+- Control sheets for instruments created in Gestion come from the pure instrument-control.ts (sheet, registry journal, valuations); unrecorded origin data, provider, market or retrieval times stay null and are displayed as unrecorded, so the report follows every new instrument without per-instrument code.

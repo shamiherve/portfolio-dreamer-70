@@ -27,7 +27,7 @@ export const valuationSchema = z.object({
   origin: z.enum(["manual", "quote"]), externalFlow: z.number().finite().nullable(),
   quote: z.object({ price: z.number().positive(), currency, symbol: z.string(), exchange: z.string(), fxRate: z.number().positive(), fxDate: date,
     // Optional: absent on valuations saved before the provider was recorded; never back-filled.
-    provider: z.enum(["yahoo", "euronext"]).optional(), fetchedAt: z.string().datetime().optional() }).strict().nullable(),
+    provider: z.enum(["yahoo", "euronext"]).optional(), fetchedAt: z.string().datetime().optional(), marketAt: z.string().datetime().optional() }).strict().nullable(),
 }).strict();
 /** Append-only trace of account/instrument changes made in Gestion (before/after copies). Optional for older backups. */
 export const registryJournalSchema = z.object({
@@ -245,7 +245,7 @@ export function valuationFromQuote(i: FinancialInstrument, result: MarketResult,
   const provider = q.source?.provider ?? (result.resolution.provider === "yahoo" || result.resolution.provider === "euronext" ? result.resolution.provider : undefined);
   return valuationSchema.parse({ id, instrumentId: i.id, accountId: i.accountId, date: q.timestamp.slice(0, 10), value: Math.round(i.quantity * q.price / rate * 100) / 100,
     at: now, comment: "Cours vérifié", supersedes: null, origin: "quote", externalFlow: null,
-    quote: { price: q.price, currency: q.currency, symbol: result.resolution.symbol ?? "", exchange: identity.exchange, fxRate: 1 / rate, fxDate: fx?.date ?? q.timestamp.slice(0, 10), ...(provider ? { provider } : {}), fetchedAt: now } });
+    quote: { price: q.price, currency: q.currency, symbol: result.resolution.symbol ?? "", exchange: identity.exchange, fxRate: 1 / rate, fxDate: fx?.date ?? q.timestamp.slice(0, 10), ...(provider ? { provider } : {}), fetchedAt: now, ...(z.string().datetime().safeParse(q.timestamp).success ? { marketAt: q.timestamp } : {}) } });
 }export const UNINVESTED_CLASS = "uninvested";
 /**
  * Real allocation view: adds, in memory, each active registry support of an account linked to an envelope
