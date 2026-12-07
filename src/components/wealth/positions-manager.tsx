@@ -65,7 +65,8 @@ export function PositionsManager() {
   const lastError = useRef("");
   if (!hydrated || !wh || !fin.ready || !ledger.ready) return <p className="p-8">Chargement des données locales…</p>;
   const snapshot = buildWealthSnapshot(portfolio, wealth, fin.registry, ledger.value, new Date().toISOString().slice(0, 10));
-  const allLines = snapshot.lines.filter(l => l.source === "holding").map(l => ({ ...l, ref: l.holding }));
+  const allLines = snapshot.lines.filter(l => l.source === "holding" || l.source === "support").map(l => ({ ...l, ref: l.holding }));
+  const accountName = (id: string) => snapshot.accounts.find(a => a.account.id === id)?.account.name ?? n(id, wealth.accounts);
   const lines = allLines.filter(l => l.source !== "etf");
   const total = snapshot.knownTotal;
   const n = (id: string, list: { id: string; name: string }[]) => list.find(x => x.id === id)?.name ?? id;
@@ -81,20 +82,20 @@ export function PositionsManager() {
     {msg && <p className="text-sm text-muted-foreground" role="status">{msg}</p>}
     <div className="overflow-x-auto"><table className="w-full min-w-[860px] text-sm">
       <thead className="text-left text-xs text-muted-foreground"><tr className="border-b border-border">{["Nom", "ISIN / Ticker", "Compte", "Classe", "Quantité", "Cours", "Devise", "Mise à jour", "Valeur €", ""].map(h => <th key={h} className="px-2 py-2 font-medium">{h}</th>)}</tr></thead>
-      <tbody>{lines.map(l => { const h = l.ref; const etf = l.source === "etf" ? portfolio.positions.find(p => `etf:${p.id}` === l.id) : null; return <tr key={l.id} className="border-b border-border/60">
+      <tbody>{lines.map(l => { const h = l.ref; const sup = l.source === "support" ? l.instrument : undefined; const supQuote = sup ? snapshot.supports.find(s => s.instrument.id === sup.id)?.valuation?.quote : null; const etf = l.source === "etf" ? portfolio.positions.find(p => `etf:${p.id}` === l.id) : null; return <tr key={l.id} className="border-b border-border/60">
         <td className="px-2 py-2">{l.name}{etf && <span className="ml-2 rounded bg-secondary px-1.5 text-xs">ETF · cours Euronext</span>}</td>
-        <td className="px-2 py-2 font-mono text-xs">{etf?.isin ?? h?.isin}{(h?.ticker) && ` · ${h.ticker}`}</td>
-        <td className="px-2 py-2">{n(l.accountId, wealth.accounts)}</td><td className="px-2 py-2">{n(l.classId ?? "", wealth.classes)}</td>
-        <td className="px-2 py-2 font-mono">{etf ? etf.quantity : h?.kind === "value" ? "—" : h?.quantity}</td>
-        <td className="px-2 py-2 font-mono">{etf ? (etf.price ?? "—") : h?.kind === "value" ? "—" : (h?.price ?? "—")}</td>
-        <td className="px-2 py-2">{etf ? "EUR" : h?.currency}</td><td className="px-2 py-2">{l.date ? new Date(l.date).toLocaleDateString("fr-FR") : "—"}</td>
-        <td className="px-2 py-2 font-mono">{l.value === null ? "Indisponible" : eur(l.value)}</td>
-        <td className="px-2 py-2 text-right">{etf ? <Link to="/" className="text-xs underline">Gérer</Link> : h && <span className="inline-flex gap-1"><Button size="icon" variant="ghost" aria-label={`Modifier ${l.name}`} onClick={() => setEditing(h)}><Pencil /></Button></span>}</td>
+        <td className="px-2 py-2 font-mono text-xs">{etf?.isin ?? h?.isin ?? sup?.isin}{(h?.ticker ?? sup?.ticker) && ` · ${h?.ticker ?? sup?.ticker}`}</td>
+        <td className="px-2 py-2">{accountName(l.accountId)}</td><td className="px-2 py-2">{n(l.classId ?? "", wealth.classes)}</td>
+        <td className="px-2 py-2 font-mono">{etf ? etf.quantity : sup ? (sup.quantity || "—") : h?.kind === "value" ? "—" : h?.quantity}</td>
+        <td className="px-2 py-2 font-mono">{etf ? (etf.price ?? "—") : sup ? (supQuote?.price ?? "—") : h?.kind === "value" ? "—" : (h?.price ?? "—")}</td>
+        <td className="px-2 py-2">{etf ? "EUR" : sup ? (supQuote?.currency ?? sup.currency) : h?.currency}</td><td className="px-2 py-2">{l.date ? new Date(l.date).toLocaleDateString("fr-FR") : "—"}</td>
+        <td className="px-2 py-2 font-mono">{l.value === null ? (sup ? "Non renseignée (non comptée)" : "Indisponible") : eur(l.value)}</td>
+        <td className="px-2 py-2 text-right">{etf ? <Link to="/" className="text-xs underline">Gérer</Link> : sup ? <Link to="/gestion" search={{ instrument: sup.id }} className="text-xs underline" aria-label={`Ouvrir ${l.name} dans Gestion`}>Gestion</Link> : h && <span className="inline-flex gap-1"><Button size="icon" variant="ghost" aria-label={`Modifier ${l.name}`} onClick={() => setEditing(h)}><Pencil /></Button></span>}</td>
       </tr>; })}</tbody>
-      <tfoot><tr><td colSpan={8} className="px-2 py-2 font-medium">Total des positions individuelles{lines.some(l => l.value === null) ? " connues (incomplet)" : ""}</td><td className="px-2 py-2 font-mono font-medium">{eur(lines.reduce((s, l) => s + (l.value ?? 0), 0))}</td><td /></tr></tfoot>
+      <tfoot><tr><td colSpan={8} className="px-2 py-2 font-medium">Total des positions individuelles{lines.some(l => l.value === null && l.source !== "support") ? " connues (incomplet)" : ""}</td><td className="px-2 py-2 font-mono font-medium">{eur(lines.reduce((s, l) => s + (l.value ?? 0), 0))}</td><td /></tr></tfoot>
     </table></div>
-    <p className="text-xs text-muted-foreground">Les ETF sont consultables dans le Portefeuille ETF ; les nouveaux supports ci-dessous proviennent de Gestion.</p>
+    <p className="text-xs text-muted-foreground">Les ETF sont consultables dans le Portefeuille ETF ; les instruments créés dans Gestion se modifient depuis Gestion.</p>
     <Button asChild variant="link" className="p-0"><Link to="/">Consulter les ETF détenus</Link></Button>
-    <AdditionalFinancial wealth={wealth} showHistory={false} />
+    <AdditionalFinancial wealth={wealth} showHistory={false} showSupports={false} />
   </main>;
 }

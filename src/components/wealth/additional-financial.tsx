@@ -11,7 +11,7 @@ import { financialSummary } from "@/lib/financial-summary";
 import { buildWealthSnapshot } from "@/lib/wealth-snapshot";
 import { AccountValues } from "./account-values";
 
-export function AdditionalFinancial({ wealth, showHistory = true }: { wealth: Wealth; showHistory?: boolean }) {
+export function AdditionalFinancial({ wealth, showHistory = true, showSupports = true }: { wealth: Wealth; showHistory?: boolean; showSupports?: boolean }) {
   const { registry, ready, error } = useFinancialRegistry();
   const { portfolio, hydrated, error: pe } = usePortfolio();
   const ledger = useLocalRecord(LEDGER_KEY, emptyLedger, raw => ledgerSchema.parse(raw), "Grand livre illisible : espèces indisponibles.");
@@ -28,8 +28,8 @@ export function AdditionalFinancial({ wealth, showHistory = true }: { wealth: We
     <AccountValues snapshot={snapshot} />
     <p className="text-xs text-muted-foreground">Positions {eur(summary.allocationValue)} + nouveaux supports {eur(total)} + liquidités documentées {eur(summary.knownCash)}. Une liquidité inconnue reste indisponible.</p>
     {summary.issues.map(i => <p key={i} role="alert" className="text-sm text-warning">{i}</p>)}
-    <div className="overflow-x-auto"><table className="w-full min-w-[500px] text-left text-sm"><thead className="text-xs text-muted-foreground"><tr><th className="p-2">Compte</th><th className="p-2">Support</th><th className="p-2">Quantité enregistrée</th><th className="p-2">Date de valorisation</th><th className="p-2">Valeur €</th></tr></thead><tbody>{lines.map(l => { const { instrument: i, valuation: v } = l; return  <tr key={i.id} className="border-t border-border"><td className="p-2">{accounts.find(a => a.id === i.accountId)?.name}</td><td className="p-2">{i.name}</td><td className="p-2 font-mono">{i.quantity}</td><td className="p-2">{v?.date ?? "—"}</td><td className="p-2 font-mono">{l.value !== null ? eur(l.value) : "Non renseignée (non comptée)"}</td></tr>; })}</tbody><tfoot><tr className="border-t border-border"><td colSpan={4} className="p-2">Total des nouveaux supports</td><td className="p-2 font-mono">{eur(total)}</td></tr></tfoot></table></div>
-    {accounts.filter(a => lines.some(l => l.instrument.accountId === a.id)).map(a => <p key={a.id} className="text-sm">{a.name} — nouveaux supports : <span className="font-mono">{eur(lines.filter(l => l.instrument.accountId === a.id).reduce((s, l) => s + (l.value ?? 0), 0))}</span></p>)}
+    {showSupports && <div className="overflow-x-auto"><table className="w-full min-w-[500px] text-left text-sm"><thead className="text-xs text-muted-foreground"><tr><th className="p-2">Compte</th><th className="p-2">Support</th><th className="p-2">Quantité enregistrée</th><th className="p-2">Date de valorisation</th><th className="p-2">Valeur €</th></tr></thead><tbody>{lines.map(l => { const { instrument: i, valuation: v } = l; return  <tr key={i.id} className="border-t border-border"><td className="p-2">{accounts.find(a => a.id === i.accountId)?.name}</td><td className="p-2">{i.name}</td><td className="p-2 font-mono">{i.quantity}</td><td className="p-2">{v?.date ?? "—"}</td><td className="p-2 font-mono">{l.value !== null ? eur(l.value) : "Non renseignée (non comptée)"}</td></tr>; })}</tbody><tfoot><tr className="border-t border-border"><td colSpan={4} className="p-2">Total des nouveaux supports</td><td className="p-2 font-mono">{eur(total)}</td></tr></tfoot></table></div>}
+    {showSupports && accounts.filter(a => lines.some(l => l.instrument.accountId === a.id)).map(a => <p key={a.id} className="text-sm">{a.name} — nouveaux supports : <span className="font-mono">{eur(lines.filter(l => l.instrument.accountId === a.id).reduce((s, l) => s + (l.value ?? 0), 0))}</span></p>)}
     {showHistory && <FinancialHistory registry={registry} wealth={wealth} events={ledger.value.events} />}
   </section>;
 }
