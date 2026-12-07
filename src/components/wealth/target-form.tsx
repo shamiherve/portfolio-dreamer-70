@@ -16,7 +16,7 @@ const fmt = (n: number) => `${n.toLocaleString("fr-FR", { maximumFractionDigits:
 const when = (at: string) => new Date(at).toLocaleString("fr-FR");
 
 /** Explicit edit form for the global targets: confirmation, 100 % checks, backup before write, append-only history. */
-export function WealthTargetForm({ wealth }: { wealth: Wealth }) {
+export function WealthTargetForm({ wealth, accounts }: { wealth: Wealth; accounts: Wealth["accounts"] }) {
   const [draft, setDraft] = useState<Record<string, string> | null>(null);
   const [expected, setExpected] = useState<Record<string, string | null> | null>(null);
   const [ok, setOk] = useState(false); const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
@@ -28,12 +28,13 @@ export function WealthTargetForm({ wealth }: { wealth: Wealth }) {
   const loose = shown.filter(c => !groups.some(g => g.classes.includes(c)));
   function open() {
     const d: Record<string, string> = {};
-    base.accounts.forEach(a => d[key.a(a.id)] = String(a.target)); base.classes.forEach(c => d[key.c(c.id)] = c.defined === false ? "" : String(c.target)); base.mapping.forEach(m => d[key.m(m.accountId, m.classId)] = String(m.target));
+    base.accounts.forEach(a => d[key.a(a.id)] = a.defined === false ? "" : String(a.target)); base.classes.forEach(c => d[key.c(c.id)] = c.defined === false ? "" : String(c.target)); base.mapping.forEach(m => d[key.m(m.accountId, m.classId)] = String(m.target));
     groups.forEach(g => d[key.g(g.id)] = String(Math.round(g.classes.reduce((t, c) => t + c.target, 0) * 100) / 100));
     setDraft(d); setExpected(snapshot(localStorage)); setOk(false); setMsg(""); setErr("");
   }
   const next: TargetSet | null = draft && {
-    accounts: base.accounts.map(a => ({ id: a.id, target: num(draft[key.a(a.id)] ?? "") })),
+    // An empty account field means « Objectif non défini »: the account stays counted and is reported, never given an invented percentage.
+    accounts: base.accounts.map(a => (draft[key.a(a.id)] ?? "").trim() === "" ? { id: a.id, target: 0, defined: false } : { id: a.id, target: num(draft[key.a(a.id)] ?? "") }),
     // An empty class field means "Objectif non défini": counted as 0 in the totals, never as an invented percentage.
     classes: base.classes.map(c => (draft[key.c(c.id)] ?? "").trim() === "" ? { id: c.id, target: 0, defined: false } : { id: c.id, target: num(draft[key.c(c.id)] ?? "") }),
     mapping: base.mapping.map(m => ({ ...m, target: num(draft[key.m(m.accountId, m.classId)] ?? "") })),
@@ -47,7 +48,7 @@ export function WealthTargetForm({ wealth }: { wealth: Wealth }) {
   const changed = next && JSON.stringify(next) !== JSON.stringify(base);
   function save() {
     if (!next || !expected) return;
-    try { writeWealthTargets(localStorage, next, expected, downloadJson); notifyLocalData([WEALTH_KEY]); setDraft(null); setMsg("Objectifs enregistrés. Sauvegarde complète téléchargée ; écarts et propositions recalculés, dénominateur des scores inchangé."); }
+    try { writeWealthTargets(localStorage, next, expected, downloadJson); notifyLocalData([WEALTH_KEY]); setDraft(null); setMsg("Objectifs enregistrés. Sauvegarde complète téléchargée ; écarts et score recalculés ; référence historique du score conservée."); }
     catch (e) { setErr(e instanceof Error ? e.message : "Enregistrement refusé."); }
   }
   const field = (k: string, placeholder?: string) => draft && <input aria-label={k} inputMode="decimal" className={input} placeholder={placeholder} value={draft[k] ?? ""} onChange={e => { setDraft({ ...draft, [k]: e.target.value }); setOk(false); }} />;
@@ -58,15 +59,15 @@ export function WealthTargetForm({ wealth }: { wealth: Wealth }) {
     <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="font-semibold">Modifier les objectifs</h2>{!draft && <Button variant="outline" onClick={open}><Pencil />Modifier les objectifs</Button>}</div>
     {msg && <p role="status" className="text-sm">{msg}</p>}
     {draft && next && <div className="space-y-4 rounded-md border border-border p-4 text-sm">
-      <p className="text-xs text-muted-foreground">Seuls les pourcentages changent. Rien n’est modifié avant votre confirmation ; les opérations et valorisations passées ne sont jamais recalculées rétroactivement. Un champ de classe laissé vide signifie « Objectif non défini ». Les liquidités n’ont pas d’objectif : elles restent calculées automatiquement.</p>
+      <p className="text-xs text-muted-foreground">Seuls les pourcentages changent. Rien n’est modifié avant votre confirmation ; les opérations et valorisations passées ne sont jamais recalculées rétroactivement. Un champ de compte ou de classe laissé vide signifie « Objectif non défini ». Les classes proposées pour chaque compte se règlent dans Gestion, onglet « Catégories et classes ». Les liquidités n’ont pas d’objectif : elles restent calculées automatiquement.</p>
       <div className="grid gap-4 md:grid-cols-2">
-        <div className="space-y-1"><h3 className="font-medium">Par compte</h3>{wealth.accounts.map(a => <label key={a.id} className="flex items-center justify-between gap-2">{a.name}{field(key.a(a.id))}</label>)}</div>
+        <div className="space-y-1"><h3 className="font-medium">Par compte</h3>{accounts.map(a => <label key={a.id} className="flex items-center justify-between gap-2">{a.name}{field(key.a(a.id), "non défini")}</label>)}</div>
         <div className="space-y-1"><h3 className="font-medium">Par grande catégorie et classe d’actifs</h3>
           {groups.map(g => <div key={g.id} className="space-y-1 border-b border-border/60 pb-2"><label className="flex items-center justify-between gap-2 font-medium">{g.name} (catégorie){field(key.g(g.id))}</label>{g.classes.map(c => classField(c, true))}</div>)}
           {loose.map(c => classField(c, false))}
         </div>
       </div>
-      <div className="space-y-1"><h3 className="font-medium">Répartition compte × classe</h3>{wealth.mapping.filter(m => shown.some(c => c.id === m.classId)).map(m => <label key={`${m.accountId}|${m.classId}`} className="flex items-center justify-between gap-2">{name(wealth.accounts, m.accountId)} · {name(wealth.classes, m.classId)}{field(key.m(m.accountId, m.classId))}</label>)}</div>
+      <div className="space-y-1"><h3 className="font-medium">Répartition compte × classe</h3>{wealth.mapping.filter(m => shown.some(c => c.id === m.classId) && accounts.some(a => a.id === m.accountId)).map(m => <label key={`${m.accountId}|${m.classId}`} className="flex items-center justify-between gap-2">{name(wealth.accounts, m.accountId)} · {name(wealth.classes, m.classId)}{field(key.m(m.accountId, m.classId))}</label>)}</div>
       {invalid && <p role="alert" className="text-xs text-destructive">Chaque objectif doit être un nombre entre 0 et 100.</p>}
       {issues.map(i => <p key={i} role="alert" className="text-xs text-destructive">{i}</p>)}
       {changed && !invalid && !issues.length && <ul className="text-xs">{[...next.accounts.map(x => [name(wealth.accounts, x.id), show(base.accounts.find(b => b.id === x.id)), show(x)] as const), ...next.classes.map(x => [name(wealth.classes, x.id), show(base.classes.find(b => b.id === x.id)), show(x)] as const), ...next.mapping.map(x => [`${name(wealth.accounts, x.accountId)} · ${name(wealth.classes, x.classId)}`, show(base.mapping.find(b => b.accountId === x.accountId && b.classId === x.classId)), show(x)] as const)].filter(([, a, b]) => a !== b).map(([n, a, b]) => <li key={n}>{n} : {a} → {b}</li>)}</ul>}

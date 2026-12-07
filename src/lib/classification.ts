@@ -1,5 +1,6 @@
 import { readCompleteBackup } from "./backup-restoration";
 import { atomicLocalWrite, snapshot, type LocalStorageAccess } from "./local-transaction";
+import { readRegistry, withAccountObjectives } from "./financial-registry";
 import { WEALTH_KEY, wealthSchema, initialWealth, categoriesOf, classCategory, targetIssues, ETF_CLASS, type Wealth, type AssetClass, type Category } from "./wealth";
 
 /**
@@ -107,7 +108,7 @@ export function writeClassification(storage: LocalStorageAccess, update: (w: Wea
   if (JSON.stringify(snapshot(storage)) !== JSON.stringify(expected)) throw new Error("Les données ont changé : rechargez avant d’enregistrer.");
   const safety = readCompleteBackup(storage);
   const raw = storage.getItem(WEALTH_KEY);
-  const before = raw === null ? initialWealth() : wealthSchema.parse(JSON.parse(raw));
+  const before = withAccountObjectives(raw === null ? initialWealth() : wealthSchema.parse(JSON.parse(raw)), readRegistry(storage));
   const result = wealthSchema.parse(update(before, new Date().toISOString()));
   assertClassificationOnly(before, result);
   download(safety.content, safety.filename);

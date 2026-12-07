@@ -5,7 +5,8 @@ import type { Portfolio } from "./portfolio";
 export const WEALTH_KEY = "equilibre.wealth.v1";
 const pctSchema = z.number().finite().min(0).max(100);
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
-export const accountSchema = z.object({ id: z.string().min(1), name: z.string().trim().min(1), target: pctSchema, fractionalAllowed: z.boolean() });
+/** `targetDefined` and `registry` are optional so existing records stay byte-identical: absent means a defined objective on an original envelope. `registry` marks the objective of an account created in Gestion (same id). */
+export const accountSchema = z.object({ id: z.string().min(1), name: z.string().trim().min(1), target: pctSchema, fractionalAllowed: z.boolean(), targetDefined: z.boolean().optional(), registry: z.literal(true).optional() });
 /** `active` and `targetDefined` are optional so existing records stay byte-identical: absent means active with a defined objective. */
 export const assetClassSchema = z.object({ id: z.string().min(1), name: z.string().trim().min(1), parent: z.string().nullable(), target: pctSchema, active: z.boolean().optional(), targetDefined: z.boolean().optional() });
 export const categorySchema = z.object({ id: z.string().min(1), name: z.string().trim().min(1), active: z.boolean() });
@@ -13,7 +14,7 @@ export type Category = z.infer<typeof categorySchema>;
 export const mappingSchema = z.object({ accountId: z.string().min(1), classId: z.string().min(1), target: pctSchema });
 const iso = z.string().datetime();
 /** Snapshot of the global targets (accounts, classes, account × class) kept in the append-only target history. */
-export const targetSetSchema = z.object({ accounts: z.array(z.object({ id: z.string(), target: pctSchema })), classes: z.array(z.object({ id: z.string(), target: pctSchema, defined: z.boolean().optional() })), mapping: z.array(mappingSchema) });
+export const targetSetSchema = z.object({ accounts: z.array(z.object({ id: z.string(), target: pctSchema, defined: z.boolean().optional() })), classes: z.array(z.object({ id: z.string(), target: pctSchema, defined: z.boolean().optional() })), mapping: z.array(mappingSchema) });
 export type TargetSet = z.infer<typeof targetSetSchema>;
 /** Market data is kept apart from the position itself: quantities are never touched by updates. */
 const quoteSource = z.object({ provider: z.enum(["yahoo", "euronext"]), symbol: z.string(), exchange: z.string(), fallback: z.boolean() });
@@ -64,6 +65,7 @@ const DEFAULT_CLASS_CATEGORY: Record<string, string> = { bonds: "fixed-income", 
 export const categoriesOf = (w: Pick<Wealth, "categories">): Category[] => w.categories ?? DEFAULT_CATEGORIES;
 export const classCategory = (c: Pick<AssetClass, "id" | "parent">): string | null => c.parent ?? DEFAULT_CLASS_CATEGORY[c.id] ?? null;
 export const classHasTarget = (c: Pick<AssetClass, "targetDefined">) => c.targetDefined !== false;
+export const accountHasTarget = (a: { targetDefined?: boolean | undefined }) => a.targetDefined !== false;
 
 export function initialWealth(): Wealth {
   return {
@@ -180,7 +182,7 @@ export function analyse(portfolio: Portfolio, w: Wealth) {
   const by = (key: "accountId" | "classId") => { const m = new Map<string, number>(); for (const l of lines) m.set(l[key], (m.get(l[key]) ?? 0) + l.value); return m; };
   const classValues = by("classId");
   const classRows = rows(w.classes.filter(c => c.active !== false || c.target > 0 || (classValues.get(c.id) ?? 0) > 0).map(c => ({ id: c.id, name: c.name, target: c.target, noTarget: !classHasTarget(c) })), classValues, total);
-  const accountRows = rows(w.accounts, by("accountId"), total);
+  const accountRows = rows(w.accounts.map(x => ({ id: x.id, name: x.name, target: x.target, noTarget: !accountHasTarget(x) })), by("accountId"), total);
   const parents = categoriesOf(w).map(({ id, name }) => { const kids = classRows.filter(r => { const c = w.classes.find(x => x.id === r.id); return c ? classCategory(c) === id : false; }); return { id, name, target: sum(kids.map(k => k.target)), actual: sum(kids.map(k => k.actual)), value: sum(kids.map(k => k.value)), children: kids.map(k => k.id), noTarget: kids.length > 0 && kids.every(k => k.noTarget === true) }; }).filter(g => g.children.length > 0);
   const classScore = dimensionScore(classRows, total); const accountScore = dimensionScore(accountRows, total);
   const score = classScore === null || accountScore === null ? null : (classScore + accountScore) / 2;

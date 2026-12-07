@@ -58,7 +58,8 @@ export function WealthDashboard() {
   const all = [...frozen.classRows, ...frozen.accountRows];
   const maxEur = all.length ? all.reduce((m, r) => Math.abs(r.diffEur) > Math.abs(m.diffEur) ? r : m) : null;
   const maxPp = all.length ? all.reduce((m, r) => Math.abs(r.diffPp) > Math.abs(m.diffPp) ? r : m) : null;
-  const overall = frozen.total > 0 ? frozen.classRows.reduce((s, r) => s + Math.abs(r.diffPp), 0) / 2 : 0;
+  const overall = a.total > 0 ? a.classRows.reduce((s, r) => s + Math.abs(r.diffPp), 0) / 2 : 0;
+  const cov = snapshot.coverage;
   const gapRows = [...a.classRows].sort((x, y) => Math.abs(y.diffPp) - Math.abs(x.diffPp));
   return <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
     <header className="flex flex-wrap items-end justify-between gap-2">
@@ -70,10 +71,13 @@ export function WealthDashboard() {
 
     <section aria-label="Synthèse" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
       <div className="rounded-lg border border-primary/40 bg-surface p-4 sm:col-span-2"><p className="text-xs text-muted-foreground">Patrimoine total</p><p className="mt-1 font-mono text-3xl font-semibold">{snapshot.total === null ? "Indisponible" : eur(snapshot.total)}</p><p className="text-xs text-muted-foreground">Investi {eur(a.total - snapshot.cash)} · liquidités {eur(snapshot.cash)}</p></div>
-      <div className="rounded-lg border border-border bg-surface p-4 sm:col-span-2"><p className="text-xs text-muted-foreground">Score d’équilibre global</p><p className="mt-1 font-mono text-2xl">{scoreText(frozen.score)} <span className="text-sm font-sans text-muted-foreground">{frozen.score === null ? "Portefeuille vide" : scoreLabel(frozen.score)}</span></p>
-        <p className="text-xs text-muted-foreground">Classes {scoreText(frozen.classScore)} · Comptes {scoreText(frozen.accountScore)} · écart global {overall.toFixed(1)} pp</p>
-        <details className="mt-1 text-xs"><summary className="cursor-pointer font-medium">Comment ce score est-il calculé ?</summary><p className="mt-1 text-muted-foreground">Le score mesure l’écart entre l’allocation et les objectifs, par classe d’actifs et par compte. Écart global = ½ Σ |écart| par classe. Périmètre de référence figé : {eur(frozen.total)}.</p></details></div>
-      {a.accountRows.map(r => <Stat key={r.id} label={r.name} value={snapshot.total === null ? `${eur(r.value)} connus` : eur(r.value)} hint={`${fmtPct(r.actual)} actuel · objectif ${fmtPct(r.target)}`} />)}
+      <div className="rounded-lg border border-border bg-surface p-4 sm:col-span-2"><p className="text-xs text-muted-foreground">Score d’équilibre global — patrimoine complet</p><p className="mt-1 font-mono text-2xl">{scoreText(a.score)} <span className="text-sm font-sans text-muted-foreground">{a.score === null ? "Portefeuille vide" : scoreLabel(a.score)}</span></p>
+        <p className="text-xs text-muted-foreground">Classes {scoreText(a.classScore)} · Comptes {scoreText(a.accountScore)} · écart global {overall.toFixed(1)} pp</p>
+        {cov.reliable ? <p className="text-xs text-muted-foreground">Tous les actifs ({eur(cov.total)}) sont comparés à un objectif.</p>
+          : <p role="alert" className="text-xs font-medium text-warning"><AlertTriangle className="mr-1 inline size-3.5" />Score partiellement fiable : {cov.count} anomalie{cov.count > 1 ? "s" : ""}, {eur(cov.anomalyValue)} sans objectif complet · périmètre couvert {eur(cov.covered)} sur {eur(cov.total)}{cov.coveredPct === null ? "" : ` (${fmtPct(cov.coveredPct)})`}.</p>}
+        <p className="text-xs text-muted-foreground">Référence historique : {scoreText(frozen.score)} sur le périmètre initial de {eur(frozen.total)}.</p>
+        <details className="mt-1 text-xs"><summary className="cursor-pointer font-medium">Comment ce score est-il calculé ?</summary><p className="mt-1 text-muted-foreground">Formule inchangée : pour les classes d’actifs puis pour les comptes, 100 − ½ Σ |écart à l’objectif| ; le score est la moyenne des deux. Il porte désormais sur tout le patrimoine ({eur(a.total)}) : tous les comptes et instruments, y compris ceux créés dans Gestion et les liquidités, qui comptent dans le total et dans leur compte sans classe ni objectif. Un actif sans objectif complet reste compté ; il est signalé dans « Fiabilité du score » et aucun objectif n’est inventé. La référence historique conserve son périmètre initial ({eur(frozen.total)}) ; elle n’est ni recalculée ni remplacée, et sert toujours aux recommandations et au simulateur d’apport.</p></details></div>
+      {a.accountRows.map(r => <Stat key={r.id} label={r.name} value={snapshot.total === null ? `${eur(r.value)} connus` : eur(r.value)} hint={`${fmtPct(r.actual)} actuel · ${r.noTarget ? "objectif non défini" : `objectif ${fmtPct(r.target)}`}`} />)}
     </section>
 
     <WealthEvolution portfolio={portfolio} wealth={wealth} />
@@ -92,6 +96,16 @@ export function WealthDashboard() {
     </section>
 
     <div className="space-y-2">
+      <Fold title={`Fiabilité du score${cov.count ? ` (${cov.count} anomalie${cov.count > 1 ? "s" : ""})` : ""}`}>
+        <div className="grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+          <Mini label="Score calculé" v={scoreText(a.score)} /><Mini label="Périmètre couvert par des objectifs" v={`${eur(cov.covered)} sur ${eur(cov.total)}`} />
+          <Mini label="Valeur concernée par des anomalies" v={eur(cov.anomalyValue)} /><Mini label="Nombre d’anomalies" v={String(cov.count)} />
+        </div>
+        {cov.count === 0 ? <p className="text-sm text-muted-foreground">Aucune anomalie : chaque actif a une classe et un compte dotés d’un objectif.</p>
+          : <div className="overflow-x-auto"><table className="w-full min-w-[820px] text-left text-sm" aria-label="Anomalies du score"><thead className="text-xs text-muted-foreground"><tr className="border-b border-border">{["Compte", "Instrument ou classe", "Valeur", "Problème", "Correction nécessaire"].map(h => <th key={h} className="px-2 py-2 font-medium">{h}</th>)}</tr></thead>
+            <tbody>{cov.anomalies.map(x => <tr key={x.id} className="border-b border-border/60 align-top"><td className="px-2 py-2">{x.accountName}</td><td className="px-2 py-2">{x.subject}</td><td className="px-2 py-2 font-mono">{eur(x.value)}</td><td className="px-2 py-2"><span className="font-medium text-warning">{x.label}</span> — {x.problem}</td><td className="px-2 py-2">{x.fix}</td></tr>)}</tbody></table></div>}
+        <p className="text-xs text-muted-foreground">Aucun actif n’est retiré du patrimoine ni du score pour une configuration incomplète, et aucun objectif n’est créé automatiquement. Un compte ou une classe vide ne produit aucune anomalie.</p>
+      </Fold>
       <Fold title="Détail complet des objectifs et des écarts">
         <div className="grid gap-4 sm:grid-cols-2"><Donut title="Objectif par classe" data={a.classRows.map(r => ({ name: r.name, value: r.targetValue, pct: r.target }))} /><Donut title="Objectif par compte" data={a.accountRows.map(r => ({ name: r.name, value: r.targetValue, pct: r.target }))} /></div>
         {a.parents.map(p => <p key={p.id} className="text-sm"><strong>{p.name}</strong> (grande catégorie, non additionnée) : cible {p.noTarget ? "non définie" : fmtPct(p.target)} · actuel {fmtPct(p.actual)} · {eur(p.value)} = {p.children.map(c => name(c, wealth.classes)).join(" + ")}</p>)}
@@ -149,7 +163,7 @@ export function WealthDashboard() {
       <Fold title="Informations techniques et dernières actualisations">
         <p className="text-sm">Dernière valorisation : {a.lastDate ? new Date(a.lastDate).toLocaleDateString("fr-FR") : "—"} · Cours ETF vérifiés : {ts(portfolio.quotesCheckedAt)}</p>
         <Button size="sm" variant="outline" onClick={() => void quotes.refresh()} disabled={quotes.loading}><RefreshCw className={quotes.loading ? "animate-spin" : ""} />Actualiser les cours ETF</Button>{quotes.status && <p className="text-xs">{quotes.status}</p>}
-        <p className="text-xs text-muted-foreground">Allocation réelle : supports et liquidités documentées. Scores, recommandations et simulations conservés sur leur périmètre de référence ({eur(frozen.total)}).</p>
+        <p className="text-xs text-muted-foreground">Score et allocation : patrimoine complet ({eur(a.total)}). Recommandations et simulations conservées sur leur périmètre de référence ({eur(frozen.total)}).</p>
       </Fold>
     </div>
   </main>;

@@ -2,7 +2,8 @@ import type { Portfolio } from "./portfolio";
 import { analyse, holdingValue, type Wealth, type Holding } from "./wealth";
 import { buildMoves } from "./performance";
 import { type Ledger, type LedgerEvent } from "./ledger";
-import { visibleAccounts, registryLines, contractCash, effectiveValuations, supportValue, withLinkedSupports, UNINVESTED_CLASS, type FinancialRegistry, type FinancialInstrument } from "./financial-registry";
+import { scoreCoverage } from "./score-coverage";
+import { visibleAccounts, registryLines, contractCash, effectiveValuations, supportValue, withLinkedSupports, withAccountObjectives, UNINVESTED_CLASS, type FinancialRegistry, type FinancialInstrument } from "./financial-registry";
 
 const cents = (n: number) => Math.round(n * 100) / 100;
 export interface SnapshotLine {
@@ -15,13 +16,15 @@ export function buildWealthSnapshot(p: Portfolio, w: Wealth, r: FinancialRegistr
   const events = ledger.events.filter(e => e.operationDate <= date);
   const { moves, issues: moveIssues } = buildMoves(events, { ...p, transactions: p.transactions.filter(t => t.date <= date) });
   const issues = [...moveIssues];
-  const supports = registryLines(r, w, date, events);
+  const supports = registryLines(r, w, date, events, { inactiveAccounts: true });
+  // A deactivated account stays in the real wealth while it still holds a value; an empty one is simply not listed.
+  const held = (id: string) => supports.some(s => s.instrument.accountId === id && (s.value ?? 0) > 0) || (contractCash(r, id, events, date) ?? 0) !== 0;
   const lines: SnapshotLine[] = [
     ...p.positions.map(x => ({ id: `etf:${x.id}`, name: x.name, accountId: "pea", classId: "etf", value: x.quantity > 0 && x.price === null ? null : x.quantity * (x.price ?? 0), date: x.priceDate, source: "etf" as const })),
     ...w.holdings.filter(h => h.accountId === "pea" || h.accountId === "cto" || holdingValue(h) > 0).map(h => ({ id: `w:${h.id}`, name: h.name, accountId: h.accountId, classId: h.classId, value: h.kind === "quantity" && h.quantity > 0 && h.price === null ? null : holdingValue(h), date: h.priceDate, source: "holding" as const, holding: h })),
     ...supports.map(l => ({ id: l.instrument.id, name: l.instrument.name, accountId: l.instrument.accountId, classId: l.instrument.classId, value: l.value, date: [l.valuation?.date, ...l.flows.map(e => e.operationDate)].filter((d): d is string => Boolean(d)).sort().at(-1) ?? null, source: "support" as const, instrument: l.instrument })),
   ];
-  const accounts = visibleAccounts(r, w).filter(a => a.legacyId || a.active).map(account => {
+  const accounts = visibleAccounts(r, w).filter(a => a.legacyId || a.active || held(a.id)).map(account => {
     const own = lines.filter(l => l.accountId === account.id);
     const accountEvents = events.filter(e => e.accountId === account.id);
     const selected = moves.filter(m => m.account === account.id);
@@ -54,14 +57,17 @@ export function buildWealthSnapshot(p: Portfolio, w: Wealth, r: FinancialRegistr
   const total = unresolvedIdentity || accounts.some(a => a.total === null) ? null : knownTotal;
   const envelopeId = (id: string) => accounts.find(a => a.account.id === id)?.account.targetAccountId ?? id;
   const displayHoldings: Holding[] = lines.filter(l => l.source !== "etf").map(l => ({ id: `snapshot:${l.id}`, name: l.name, accountId: envelopeId(l.accountId), classId: l.classId ?? "unclassified", kind: "value", currency: "EUR", value: l.value ?? 0, quantity: 0, price: null, fxRate: 1, fractional: false, isin: "", ticker: "", exchange: "", priceDate: l.date }));
-  const extraAccounts = accounts.filter(a => !w.accounts.some(x => x.id === envelopeId(a.account.id))).map(a => ({ id: a.account.id, name: a.account.name, target: 0, fractionalAllowed: false }));
-  const allocation = analyse(p, { ...w, accounts: [...w.accounts, ...extraAccounts], holdings: displayHoldings });
+  // Every account receives a row: its own objective, the objective it is attached to, or « Objectif non défini » (never an invented 0 %).
+  const objectives = withAccountObjectives(w, r);
+  const extraAccounts = accounts.filter(a => !objectives.accounts.some(x => x.id === envelopeId(a.account.id))).map(a => ({ id: a.account.id, name: a.account.name, target: 0, fractionalAllowed: false, targetDefined: false }));
+  const allocation = analyse(p, { ...objectives, accounts: [...objectives.accounts, ...extraAccounts], holdings: displayHoldings });
+  const coverage = scoreCoverage(lines, accounts.map(a => a.account), objectives);
   // Compatibility input is intentionally separate: no change to score denominators, recommendations or simulations.
   const scoreWealth = withLinkedSupports(r, w, date, events);
   const scoreAnalysis = analyse(p, scoreWealth);
   const legacyInvested = lines.filter(l => l.source === "etf" || l.source === "holding").reduce((s, l) => s + (l.value ?? 0), 0);
   const additionalInvested = supports.reduce((s, l) => s + (l.value ?? 0), 0);
-  return { date, lines, supports, accounts, issues, total, knownTotal, legacyInvested, additionalInvested, invested: accounts.reduce((s, a) => s + a.knownInvested, 0), cash: accounts.reduce((s, a) => s + (a.cash ?? 0), 0), allocation, scoreAnalysis, scoreWealth };
+  return { date, lines, supports, accounts, issues, total, knownTotal, legacyInvested, additionalInvested, invested: accounts.reduce((s, a) => s + a.knownInvested, 0), cash: accounts.reduce((s, a) => s + (a.cash ?? 0), 0), allocation, scoreAnalysis, scoreWealth, coverage, objectives };
 }
 
 /** Dated manual-account history uses the same support/cash rules; latest value includes same-day operations. */

@@ -82,9 +82,10 @@ export function validateRegistry(raw: unknown, p: Portfolio, w: Wealth, allowSta
   for (const a of r.accounts.filter(x => !x.legacyId)) if (accounts.some(x => x.id !== a.id && x.name.trim().toLocaleLowerCase("fr") === a.name.trim().toLocaleLowerCase("fr") && x.type === a.type && x.institution.trim().toLocaleLowerCase("fr") === a.institution.trim().toLocaleLowerCase("fr") && x.currency === a.currency)) throw new Error("Compte potentiellement déjà présent : même nom, type, établissement et devise. Vérifiez sa fiche existante.");
   if (r.accounts.some(a => a.legacyId && !w.accounts.some(x => x.id === a.legacyId))) throw new Error("Référence de compte existant inconnue.");
   if (new Set(r.accounts.flatMap(a => a.legacyId ? [a.legacyId] : [])).size !== r.accounts.filter(a => a.legacyId).length) throw new Error("Compte existant dupliqué.");
-  if (r.accounts.some(a => !a.legacyId && w.accounts.some(x => x.id === a.id))) throw new Error("Identifiant de compte déjà réservé.");
+  if (r.accounts.some(a => !a.legacyId && w.accounts.some(x => x.id === a.id && !x.registry))) throw new Error("Identifiant de compte déjà réservé.");
+  for (const x of w.accounts.filter(x => x.registry)) { const a = r.accounts.find(y => y.id === x.id && !y.legacyId); if (a?.targetAccountId && x.target !== 0) throw new Error(`${a.name} : un objectif propre de ${x.target} % est défini. Ramenez-le d’abord à 0 % dans « Modifier les objectifs » avant de le rattacher à un autre compte.`); }
   if (r.accounts.some(a => a.legacyId && a.id !== a.legacyId)) throw new Error("Identifiant du compte existant protégé.");
-  for (const a of r.accounts) if (a.targetAccountId && !w.accounts.some(x => x.id === a.targetAccountId)) throw new Error("Rattachement cible inconnu.");
+  for (const a of r.accounts) if (a.targetAccountId && !w.accounts.some(x => x.id === a.targetAccountId && !x.registry)) throw new Error("Rattachement cible inconnu.");
   const original = visibleInstruments(emptyRegistry(), p, w);
   for (const i of r.instruments) {
     if (!accounts.some(a => a.id === i.accountId)) throw new Error("Instrument : compte inconnu.");
@@ -146,9 +147,10 @@ export function supportValue(r: FinancialRegistry, i: FinancialInstrument, event
   return { valuation, flow, flows, direct, value: value < 0 ? null : value };
 }
 /** Only explicit, active new accounts/supports with real dated valuations or documented contributions enter the additional actual total. Never the frozen allocation engine. */
-export function registryLines(r: FinancialRegistry, w: Wealth, date: string, events: readonly FlowEvent[] = []) {
+export function registryLines(r: FinancialRegistry, w: Wealth, date: string, events: readonly FlowEvent[] = [], opts: { inactiveAccounts?: boolean } = {}) {
   const accounts = visibleAccounts(r, w);
-  return r.instruments.filter(i => !i.legacyRef && i.active && accounts.some(a => a.id === i.accountId && a.active)).map(i => ({ instrument: i, ...supportValue(r, i, events, date) }));
+  // Deactivating an account never removes its assets from the real wealth; the reference scope keeps its own rule.
+  return r.instruments.filter(i => !i.legacyRef && i.active && accounts.some(a => a.id === i.accountId && (a.active || opts.inactiveAccounts === true))).map(i => ({ instrument: i, ...supportValue(r, i, events, date) }));
 }
 export function registryTotal(r: FinancialRegistry, w: Wealth, date: string, events: readonly FlowEvent[] = []) { return Math.round(registryLines(r, w, date, events).reduce((s, x) => s + (x.value ?? 0), 0) * 100) / 100; }
 /** Real accounts linked to each existing target envelope (e.g. AV), and the envelope's own legacy holdings, for display only. */
@@ -271,6 +273,18 @@ export function withLinkedSupports(r: FinancialRegistry, w: Wealth, date: string
   });
   const extra = [...supports, ...cash];
   return extra.length ? { ...w, holdings: [...w.holdings, ...extra] } : w;
+}
+
+/**
+ * Objective slots, in memory: every account created in Gestion that is not attached to another account's objective
+ * gets its own line (objective undefined until the user sets it). Persisted only by the objectives form or the
+ * classification write, never at hydration; the registry stays the source of the account name.
+ */
+export function withAccountObjectives(w: Wealth, r: FinancialRegistry): Wealth {
+  const own = r.accounts.filter(a => !a.legacyId && !a.targetAccountId);
+  const named = w.accounts.map(x => { const a = x.registry ? r.accounts.find(y => y.id === x.id) : undefined; return a && a.name !== x.name ? { ...x, name: a.name } : x; });
+  const added = own.filter(a => !w.accounts.some(x => x.id === a.id)).map(a => ({ id: a.id, name: a.name, target: 0, fractionalAllowed: true, targetDefined: false, registry: true as const }));
+  return added.length || named.some((x, k) => x !== w.accounts[k]) ? { ...w, accounts: [...named, ...added] } : w;
 }
 
 /** Journal lines for every account/instrument that differs between two registry versions. */
