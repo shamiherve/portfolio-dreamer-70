@@ -2,3 +2,4 @@
 - Targets change only via src/lib/target-change.ts (explicit form, 100 % check, backup, append-only `wealth.targetHistory` / ETF `portfolio.targets`); business-guards keep ordinary writes frozen. AV curve series (src/lib/av-series.ts) are additive; PEA/CTO/Global reconstruction stays untouched.
 
 - Automatic registry valuations store the optional quote provider and retrieval time; older quote valuations without it are labelled as unrecorded, never back-filled, so the source shown is always the one actually used.
+- Curve history listings come from history-instruments.ts: ETF and older holdings keep their own resolution, any other PEA/CTO instrument is resolved from its registry sheet (latest automatic valuation's listing, else ticker + known venue), never guessed; this lets instruments created in Gestion join CTO/Global curves without code changes or double counting.
