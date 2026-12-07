@@ -12,6 +12,7 @@ import { AdditionalFinancial } from "./additional-financial";
 import { FinancialHistory } from "./financial-history";
 import { UNINVESTED_CLASS } from "@/lib/financial-registry";
 import { buildWealthSnapshot } from "@/lib/wealth-snapshot";
+import { peaPositions } from "@/lib/pea-pocket";
 import { useFinancialRegistry } from "@/lib/use-financial-registry";
 import { useLocalRecord } from "@/lib/use-local-record";
 import { LEDGER_KEY, emptyLedger, ledgerSchema } from "@/lib/ledger";
@@ -38,6 +39,8 @@ export function WealthDashboard() {
   const realWealth = snapshot.scoreWealth;
   const a = snapshot.allocation;
   const frozen = snapshot.scoreAnalysis;
+  // PEA pocket handed to the unchanged whole-unit engine: reference ETF plus weighted PEA ETF from Gestion.
+  const pea = useMemo(() => peaPositions(portfolio, fin.registry, ledger.value.events, new Date().toISOString().slice(0, 10)), [portfolio, fin.registry, ledger.value.events]);
   const [mode, setMode] = useState<"amount" | "target">("amount");
   const [amount, setAmount] = useState("1000");
   const [account, setAccount] = useState(ETF_ACCOUNT);
@@ -45,10 +48,10 @@ export function WealthDashboard() {
   const single = mode === "amount" && account !== ALL_ACCOUNTS;
   const sim = useMemo(() => single ? simulateContribution(portfolio, realWealth, amt, account) : null, [single, portfolio, realWealth, amt, account]);
   const allSim = useMemo(() => mode === "amount" && account === ALL_ACCOUNTS ? optimizeAllAccounts(portfolio, realWealth, amt) : null, [mode, account, portfolio, realWealth, amt]);
-  const targetPlan = useMemo(() => mode === "target" ? minimalToTargets(portfolio, realWealth) : null, [mode, portfolio, realWealth]);
+  const targetPlan = useMemo(() => mode === "target" ? minimalToTargets(portfolio, realWealth, pea) : null, [mode, portfolio, realWealth, pea]);
   const best = useMemo(() => single ? bestAccount(portfolio, realWealth, amt) : null, [single, portfolio, realWealth, amt]);
   const etfPart = single ? (sim?.split.find(s => s.classId === ETF_CLASS)?.value ?? 0) : (allSim?.byClass.find(c => c.id === ETF_CLASS)?.value ?? 0);
-  const etfPlan = useMemo(() => { try { return mode === "amount" && amt > 0 && etfPart > 0 ? wholeUnitProposal(portfolio.positions, etfPart, "budget") : null; } catch { return null; } }, [mode, amt, portfolio.positions, etfPart]);
+  const etfPlan = useMemo(() => { try { return mode === "amount" && amt > 0 && etfPart > 0 ? wholeUnitProposal(pea, etfPart, "budget") : null; } catch { return null; } }, [mode, amt, pea, etfPart]);
   if (!hydrated || !wh || !fin.ready || !ledger.ready) return <p className="p-8">Chargement des données locales…</p>;
   const name = (id: string, list: { id: string; name: string }[]) => list.find(x => x.id === id)?.name ?? id;
   const causes = [...frozen.classRows, ...frozen.accountRows].filter(r => r.status !== "balanced").sort((x, y) => Math.abs(y.diffPp) - Math.abs(x.diffPp)).slice(0, 3);
@@ -138,7 +141,7 @@ export function WealthDashboard() {
         <p className="text-sm">Score global : {scoreText(sim.before.score)} → <strong>{scoreText(sim.after.score)}</strong>. Valeur après apport : {eur(sim.after.total)}.</p>
         {sim.unallocated > 0 && <p className="text-sm text-warning">Ce compte n’a aucune classe cible : l’apport ne peut pas être réparti.</p>}
         <ClassSimTable before={sim.before} after={sim.after} split={new Map(sim.split.map(s => [s.classId, s.value]))} />
-        {etfPlan && etfPlan.valid && <EtfPlanBlock positions={portfolio.positions} plan={etfPlan} part={etfPart} />}
+        {etfPlan && etfPlan.valid && <EtfPlanBlock positions={pea} plan={etfPlan} part={etfPart} />}
       </>}
 
       {mode === "amount" && amt > 0 && allSim && <>
@@ -148,10 +151,10 @@ export function WealthDashboard() {
         <SplitSummary byAccount={allSim.byAccount} byClass={allSim.byClass} wealth={wealth} />
         <CellTable split={allSim.split} wealth={wealth} />
         <ClassSimTable before={allSim.before} after={allSim.after} split={new Map(allSim.byClass.map(c => [c.id, c.value]))} />
-        {etfPlan && etfPlan.valid && <EtfPlanBlock positions={portfolio.positions} plan={etfPlan} part={etfPart} />}
+        {etfPlan && etfPlan.valid && <EtfPlanBlock positions={pea} plan={etfPlan} part={etfPart} />}
       </>}
 
-      {mode === "target" && targetPlan && <TargetPlanView plan={targetPlan} wealth={wealth} positions={portfolio.positions} />}
+      {mode === "target" && targetPlan && <TargetPlanView plan={targetPlan} wealth={wealth} positions={pea} />}
       <p className="text-xs text-muted-foreground">Simulation uniquement, achats seulement : aucune transaction n’est exécutée ni enregistrée.</p>
       </Fold>
       <Fold title="Détail des comptes, supports et liquidités"><AdditionalFinancial wealth={wealth} showHistory={false} /></Fold>

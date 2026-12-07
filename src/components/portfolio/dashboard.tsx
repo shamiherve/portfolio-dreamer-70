@@ -12,6 +12,10 @@ import { atomicFinancialEdit, financialChanges, journalPositionEdit, type FieldC
 import { FinancialEditConfirm } from "@/components/wealth/financial-edit-confirm";
 import { notifyLocalData } from "@/lib/local-data-events";
 import { REGISTRY_KEY } from "@/lib/financial-registry";
+import { useFinancialRegistry } from "@/lib/use-financial-registry";
+import { useLocalRecord } from "@/lib/use-local-record";
+import { LEDGER_KEY, emptyLedger, ledgerSchema } from "@/lib/ledger";
+import { peaPositions } from "@/lib/pea-pocket";
 
 const etfLabels = { quantity: "Nombre de parts", price: "Dernier cours connu (€)", priceDate: "Date du cours" } as const;
 
@@ -48,7 +52,12 @@ export function Dashboard() {
   const [pending, setPending] = useState<Backup | null>(null);
   const quotes = useQuotes(hydrated && !error, editing !== null || pending !== null, commit);
   const file = useRef<HTMLInputElement>(null);
-  const proposal = purchaseProposal(portfolio.positions, portfolio.budget);
+  const fin = useFinancialRegistry();
+  const ledger = useLocalRecord(LEDGER_KEY, emptyLedger, raw => ledgerSchema.parse(raw), "Grand livre illisible.");
+  // PEA pocket: the reference ETF plus any PEA ETF created in Gestion that received a weight (same list when there is none).
+  const pocket = peaPositions(portfolio, fin.registry, ledger.value.events, new Date().toISOString().slice(0, 10));
+  const extras = pocket.slice(portfolio.positions.length);
+  const proposal = purchaseProposal(pocket, portfolio.budget);
   const result = proposal.continuous;
   const currentMaxGap = Math.max(0, ...result.lines.map((line) => Math.abs(line.currentWeight - line.target)));
   const active = portfolio.targets.find((t) => t.id === portfolio.activeTargetId);
@@ -85,6 +94,7 @@ export function Dashboard() {
     <section className="space-y-4"><div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-base font-semibold">Positions détenues</h2><Button asChild variant="outline" size="sm"><Link to="/gestion"><Plus />Gérer mes instruments</Link></Button></div>
     <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="border-b border-border bg-surface-muted/50 text-[11px] text-muted-foreground"><tr><th className="px-3 py-3">ETF / ISIN</th><th className="px-3 text-right">Parts</th><th className="px-3 text-right">Cours / date</th><th className="px-3 text-right">Valeur</th><th className="px-3 text-right">Réel</th><th className="px-3 text-right">Cible</th><th className="px-3 text-right">Écart</th><th /></tr></thead><tbody>
       {portfolio.positions.map((p, i) => { const line = result.lines[i]; return <tr key={p.id} className="border-b border-border"><td className="min-w-48 px-3 py-4"><Button className="h-auto max-w-80 whitespace-normal p-0 text-left text-sm" variant="link" disabled={!hydrated} onClick={() => setEditing(p.id)}>{p.name}</Button><span className="mt-1 block font-mono text-[10px] text-muted-foreground">{p.isin || "ISIN non renseigné"}</span></td><td className="px-3 text-right font-mono">{p.quantity}</td><td className="min-w-28 px-3 text-right font-mono text-xs">{p.price === null ? "Non renseigné" : eur(p.price)}<span className="mt-1 block text-[10px] text-muted-foreground">{p.priceDate ?? "Date absente"}</span></td><td className="whitespace-nowrap px-3 text-right font-mono text-xs">{p.quantity > 0 && p.price === null ? "—" : eur(line?.value ?? 0)}</td><td className="px-3 text-right font-mono text-xs">{proposal.missingValuation ? "—" : pct(line?.currentWeight ?? 0)}</td><td className="px-3 text-right font-mono text-xs">{pct(p.target)}</td><td className="whitespace-nowrap px-3 text-right font-mono text-xs text-muted-foreground">{proposal.missingValuation ? "—" : pp((line?.currentWeight ?? 0) - p.target)}</td><td className="px-2"></td></tr>; })}
+      {extras.map((p, k) => { const line = result.lines[portfolio.positions.length + k]; return <tr key={p.id} className="border-b border-border"><td className="min-w-48 px-3 py-4"><span className="text-sm">{p.name}</span><span className="mt-1 block font-mono text-[10px] text-muted-foreground">{p.isin || "ISIN non renseigné"} · géré dans Gestion</span></td><td className="px-3 text-right font-mono">{p.quantity}</td><td className="min-w-28 px-3 text-right font-mono text-xs">{p.price === null ? "Non renseigné" : eur(p.price)}<span className="mt-1 block text-[10px] text-muted-foreground">{p.priceDate ?? "Date absente"}</span></td><td className="whitespace-nowrap px-3 text-right font-mono text-xs">{p.quantity > 0 && p.price === null ? "—" : eur(line?.value ?? 0)}</td><td className="px-3 text-right font-mono text-xs">{proposal.missingValuation ? "—" : pct(line?.currentWeight ?? 0)}</td><td className="px-3 text-right font-mono text-xs">{pct(p.target)}</td><td className="whitespace-nowrap px-3 text-right font-mono text-xs">{proposal.valid && line ? pp(line.currentWeight - p.target) : "—"}</td><td /></tr>; })}
     </tbody></table></div>
     {edit && !etfPending && <PositionForm key={edit.id} position={edit} onCancel={() => setEditing(null)} onSave={(p) => { const changes = financialChanges(edit, p, etfLabels); if (changes.length) setEtfPending({ p, changes }); else applyEtf(p); }} />}
     {etfPending && <FinancialEditConfirm changes={etfPending.changes} onConfirm={() => { const { p, changes } = etfPending; setEtfPending(null); try { atomicFinancialEdit(localStorage, PORTFOLIO_KEY, () => journalPositionEdit(localStorage, `etf:${p.id}`, p.name, changes), () => applyEtf(p)); notifyLocalData([REGISTRY_KEY, PORTFOLIO_KEY]); window.dispatchEvent(new Event("financial-registry-changed")); } catch (err) { notifyLocalData([REGISTRY_KEY, PORTFOLIO_KEY]); setEditing(null); setMessage(err instanceof Error ? err.message : "Enregistrement impossible."); } }} onCancel={() => setEtfPending(null)} />}
@@ -93,7 +103,7 @@ export function Dashboard() {
     <div className="flex flex-wrap justify-between gap-3 text-xs"><span className={result.targetsValid ? "text-success" : "text-warning"}>Total des cibles : {result.targetSum.toFixed(2)} %{!result.targetsValid && " · Pondérations à renseigner"}</span><Button asChild size="sm" variant="link" className="h-auto p-0"><Link to="/targets">Modifier les pondérations cibles<ArrowUpRight /></Link></Button></div>
     {active && <p className="text-xs text-muted-foreground">Cibles du {active.date} · Source : {active.source}</p>}
     </section>
-    {hydrated && <PurchasePlanner portfolio={portfolio} />}
+    {hydrated && <PurchasePlanner portfolio={portfolio} positions={pocket} />}
     <section className="space-y-5 border-t border-border pt-7"><h2 className="font-semibold">Historique des transactions</h2>
       <Button asChild size="sm" variant="outline"><Link to="/historique"><Plus />Ajouter une opération dans Historique</Link></Button>
       {!portfolio.transactions.length && <p className="text-sm text-muted-foreground">Aucune transaction enregistrée.</p>}

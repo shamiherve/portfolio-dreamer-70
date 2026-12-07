@@ -1,7 +1,8 @@
 import { readCompleteBackup } from "./backup-restoration";
 import { atomicLocalWrite, snapshot, type LocalStorageAccess } from "./local-transaction";
 import { WEALTH_KEY, wealthSchema, targetIssues, type Wealth, type TargetSet } from "./wealth";
-import { PORTFOLIO_KEY, portfolioSchema, applyTargets, type Portfolio } from "./portfolio";
+import { PORTFOLIO_KEY, portfolioSchema, applyTargets, extraTargetWeights, type Portfolio } from "./portfolio";
+import { peaExtraEtfs } from "./pea-pocket";
 import { readRegistry, withAccountObjectives } from "./financial-registry";
 
 /**
@@ -45,9 +46,18 @@ export function writeWealthTargets(storage: LocalStorageAccess, next: TargetSet,
   return result;
 }
 /** ETF weights reuse the existing versioned target history (portfolio.targets) through applyTargets. */
-export function applyEtfTargets(p: Portfolio, weights: { id: string; weight: number }[], at: string): Portfolio {
-  if (p.positions.every(pos => weights.find(w => w.id === pos.id)?.weight === pos.target)) throw new Error("Aucune pondération modifiée.");
-  return applyTargets(p, { id: `manual:${at}`, date: at.slice(0, 10), source: "Modification manuelle dans Equilibre", validatedAt: at, weights: p.positions.map(pos => ({ id: pos.id, name: pos.name, weight: weights.find(w => w.id === pos.id)?.weight ?? NaN })) });
+/**
+ * `extras` are the other active PEA ETF (created in Gestion): one with a weight joins the same dated version, one
+ * left out has no objective. The four reference ETF always carry a weight; the whole version must total 100 %.
+ */
+export function applyEtfTargets(p: Portfolio, weights: { id: string; weight: number }[], at: string, extras: { id: string; name: string }[] = []): Portfolio {
+  const unknown = weights.find(w => !p.positions.some(pos => pos.id === w.id) && !extras.some(e => e.id === w.id));
+  if (unknown) throw new Error("ETF inconnu ou inactif dans le PEA : pondération refusée.");
+  const added = extras.flatMap(e => { const w = weights.find(x => x.id === e.id); return w ? [{ id: e.id, name: e.name, weight: w.weight }] : []; });
+  const current = extraTargetWeights(p);
+  const same = p.positions.every(pos => weights.find(w => w.id === pos.id)?.weight === pos.target) && current.length === added.length && current.every(c => added.some(a => a.id === c.id && a.weight === c.weight));
+  if (same) throw new Error("Aucune pondération modifiée.");
+  return applyTargets(p, { id: `manual:${at}`, date: at.slice(0, 10), source: "Modification manuelle dans Equilibre", validatedAt: at, weights: [...p.positions.map(pos => ({ id: pos.id, name: pos.name, weight: weights.find(w => w.id === pos.id)?.weight ?? NaN })), ...added] });
 }
 export function writeEtfTargets(storage: LocalStorageAccess, weights: { id: string; weight: number }[], expected: Record<string, string | null>, download: (content: string, name: string) => void) {
   if (JSON.stringify(snapshot(storage)) !== JSON.stringify(expected)) throw new Error("Les données ont changé : rechargez avant d’enregistrer.");
@@ -55,7 +65,7 @@ export function writeEtfTargets(storage: LocalStorageAccess, weights: { id: stri
   const raw = storage.getItem(PORTFOLIO_KEY);
   if (raw === null) throw new Error("Portefeuille ETF absent de ce navigateur : rien à modifier.");
   const before = portfolioSchema.parse(JSON.parse(raw));
-  const result = applyEtfTargets(before, weights, new Date().toISOString());
+  const result = applyEtfTargets(before, weights, new Date().toISOString(), peaExtraEtfs(readRegistry(storage)).filter(i => i.active).map(i => ({ id: i.id, name: i.name })));
   const strip = (p: Portfolio) => stable({ ...p, positions: p.positions.map(x => ({ ...x, target: 0 })), targets: [], activeTargetId: null, updatedAt: null });
   if (strip(before) !== strip(result)) throw new Error("Seules les pondérations peuvent changer : refusé.");
   if (before.targets.some((t, k) => JSON.stringify(result.targets[k]) !== JSON.stringify(t))) throw new Error("Historique des pondérations altéré : refusé.");

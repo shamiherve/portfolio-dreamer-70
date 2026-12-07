@@ -36,7 +36,8 @@ export const portfolioSchema = z.object({
 }).superRefine((p, ctx) => {
   if (p.activeTargetId === null) return;
   const active = p.targets.find((t) => t.id === p.activeTargetId);
-  if (!active || active.weights.length !== p.positions.length || p.positions.some((pos) => !active.weights.some((w) => w.id === pos.id && w.weight === pos.target))) {
+  // Weights beyond the listed positions belong to other PEA ETF managed in Gestion; the version still totals 100 %.
+  if (!active || p.positions.some((pos) => !active.weights.some((w) => w.id === pos.id && w.weight === pos.target))) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Cibles actives incohérentes" });
   }
 });
@@ -106,9 +107,11 @@ export function purchaseProposal(positions: Position[], budget: number) {
   return { continuous, valid, missingValuation, wholeShares, lines, spent, cash: Math.max(0, safeBudget - spent), maxGap: Math.max(0, ...lines.map((l) => Math.abs(l.gapToTargetPp))) };
 }
 
+/** Weights of the active version that belong to PEA ETF outside the listed positions (created in Gestion). */
+export const extraTargetWeights = (p: Portfolio) => p.targets.find(t => t.id === p.activeTargetId)?.weights.filter(w => !p.positions.some(pos => pos.id === w.id)) ?? [];
 export function applyTargets(p: Portfolio, snapshot: TargetSnapshot): Portfolio {
   const checked = targetSchema.parse(snapshot);
-  if (checked.weights.length !== p.positions.length || p.positions.some((pos) => !checked.weights.some((w) => w.id === pos.id))) throw new Error("Les ETF des cibles ne correspondent pas au portefeuille.");
+  if (p.positions.some((pos) => !checked.weights.some((w) => w.id === pos.id))) throw new Error("Les ETF des cibles ne correspondent pas au portefeuille.");
   return portfolioSchema.parse({ ...p, positions: p.positions.map((pos) => ({ ...pos, target: checked.weights.find((w) => w.id === pos.id)?.weight ?? 0 })), targets: [...p.targets, checked], activeTargetId: checked.id, updatedAt: checked.validatedAt });
 }
 export function recordTransaction(p: Portfolio, input: Portfolio["transactions"][number]): Portfolio {

@@ -1,21 +1,22 @@
 import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Ban, RotateCcw, Target, Wallet } from 'lucide-react';
-import { type Portfolio } from '@/lib/portfolio';
+import { type Portfolio, type Position } from '@/lib/portfolio';
 import { evaluatePurchases, scoreLabel, wholeUnitProposal, TARGET_TOLERANCE_PP } from '@/lib/whole-unit';
 import { eur, pct, pp } from '@/lib/rebalance';
 
-export function PurchasePlanner({ portfolio }: { portfolio: Portfolio }) {
+/** `positions`: the PEA pocket to plan for (reference ETF plus weighted PEA ETF from Gestion); defaults to the reference ETF. */
+export function PurchasePlanner({ portfolio, positions = portfolio.positions }: { portfolio: Portfolio; positions?: Position[] }) {
   const [mode, setMode] = useState<'target' | 'budget'>('budget');
-  const proposal = useMemo(() => wholeUnitProposal(portfolio.positions, portfolio.budget, mode), [portfolio.positions, portfolio.budget, mode]);
-  const signature = JSON.stringify([portfolio.positions, portfolio.budget, mode]);
+  const proposal = useMemo(() => wholeUnitProposal(positions, portfolio.budget, mode), [positions, portfolio.budget, mode]);
+  const signature = JSON.stringify([positions, portfolio.budget, mode]);
   const [overrides, setOverrides] = useState<{ signature: string; units: number[] } | null>(null);
   const [message, setMessage] = useState('');
   const units = overrides?.signature === signature ? overrides.units : proposal.units;
-  const result = evaluatePurchases(portfolio.positions, units, proposal.limit);
+  const result = evaluatePurchases(positions, units, proposal.limit);
   const change = (index: number, value: number) => {
     const next = [...units]; next[index] = value;
-    try { evaluatePurchases(portfolio.positions, next, proposal.limit); setOverrides({ signature, units: next }); setMessage(''); }
+    try { evaluatePurchases(positions, next, proposal.limit); setOverrides({ signature, units: next }); setMessage(''); }
     catch (error) { setMessage(error instanceof Error ? error.message : 'Achats invalides.'); }
   };
   const reached = result.finalTotal > 0 && result.maxGap <= TARGET_TOLERANCE_PP;

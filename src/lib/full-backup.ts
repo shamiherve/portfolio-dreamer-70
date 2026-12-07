@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { initialPortfolio, portfolioSchema, simulationsSchema, validTargets, PORTFOLIO_KEY, SIMULATIONS_KEY, type Portfolio } from "./portfolio";
+import { initialPortfolio, portfolioSchema, simulationsSchema, validTargets, extraTargetWeights, PORTFOLIO_KEY, SIMULATIONS_KEY, type Portfolio } from "./portfolio";
 import { initialWealth, wealthSchema, holdingError, targetIssues, PARENT_GROUPS, categoriesOf, ETF_ACCOUNT, ETF_CLASS, WEALTH_KEY, type Wealth } from "./wealth";
 
 export const FULL_BACKUP_FORMAT = "equilibre-full-backup";
@@ -73,7 +73,7 @@ export const fullBackupSchema = z.unknown().superRefine((raw, ctx) => {
     }
   }
   issues.push(...targetIssues(b.wealth));
-  const weights = b.portfolio.positions.map(p => p.target);
+  const weights = [...b.portfolio.positions.map(p => p.target), ...extraTargetWeights(b.portfolio).map(x => x.weight)];
   // An unconfigured ETF portfolio (all targets zero) is a valid existing state.
   if (weights.some(w => w !== 0) && !validTargets(weights)) issues.push("Cibles ETF : somme différente de 100 %.");
   for (const p of b.portfolio.positions) {

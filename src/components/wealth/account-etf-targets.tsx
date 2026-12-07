@@ -12,7 +12,7 @@ import { snapshot } from "@/lib/local-transaction";
 import { writeRegistry } from "@/lib/financial-storage";
 import { visibleAccounts, type FinancialAccount, type FinancialRegistry } from "@/lib/financial-registry";
 import { buildWealthSnapshot } from "@/lib/wealth-snapshot";
-import { accountEtfs, etfPocket, etfTargetHistory, setAccountEtfTargets } from "@/lib/etf-targets";
+import { etfPocket, etfTargetHistory, setAccountEtfTargets } from "@/lib/etf-targets";
 import { ETF_ACCOUNT } from "@/lib/wealth";
 import type { Portfolio } from "@/lib/portfolio";
 import { eur, pct, pp } from "@/lib/rebalance";
@@ -29,11 +29,9 @@ export function AccountEtfTargets({ portfolio }: { portfolio: Portfolio }) {
   const values = useMemo(() => new Map(buildWealthSnapshot(portfolio, wealth, registry, ledger.value, new Date().toISOString().slice(0, 10)).supports.map(l => [l.instrument.id, l.value])), [portfolio, wealth, registry, ledger.value]);
   if (!hydrated || !ready || !ledger.ready) return <p className="text-sm">Chargement des comptes…</p>;
   const accounts = visibleAccounts(registry, wealth).filter(a => a.active || etfPocket(registry, a.id, values).rows.length > 0);
-  const extraPea = accountEtfs(registry, ETF_ACCOUNT).filter(i => i.active);
   return <section className="space-y-6" aria-label="Pondérations ETF par compte">
     <header className="space-y-1"><h2 className="text-lg font-semibold">Pondérations ETF des autres comptes</h2><p className="text-sm text-muted-foreground">Chaque compte a ses propres pondérations, contrôlées à 100 % séparément. Elles ne sont jamais reprises d’un autre compte et restent distinctes des objectifs par compte, par catégorie et par classe. Tout instrument de type « ETF » créé dans <Link to="/gestion" className="underline">Gestion</Link> apparaît ici automatiquement.</p></header>
     {(error || ledger.error) && <p role="alert" className="text-sm text-destructive">{error ?? ledger.error}</p>}
-    {extraPea.length > 0 && <div className="space-y-1 text-sm"><h3 className="font-medium">PEA — autres ETF</h3>{extraPea.map(i => <p key={i.id} className="flex justify-between gap-3 border-b border-border/60 py-2"><span>{i.name}</span>{none}</p>)}<p className="text-xs text-muted-foreground">Ces ETF restent comptés dans le patrimoine et le score. Les pondérations du PEA portent sur ses quatre ETF de référence, dans le formulaire ci-dessus.</p></div>}
     {accounts.filter(a => a.id !== ETF_ACCOUNT).map(a => <AccountPocket key={a.id} account={a} registry={registry} values={values} blocked={Boolean(error || ledger.error)} onSaved={setRegistry} />)}
   </section>;
 }

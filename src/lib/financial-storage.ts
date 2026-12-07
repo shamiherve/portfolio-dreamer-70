@@ -24,6 +24,7 @@ export function writeRegistry(storage: LocalStorageAccess, update: (r: Financial
   const events = safety.backup.ledger.events;
   for (const a of before.accounts.filter(a => !next.accounts.some(n => n.id === a.id))) { const b = deletionBlockers(before, "account", a.id, events); if (b.length) throw new Error(`Suppression de « ${a.name} » impossible : ${b.join(" ")}`); }
   for (const i of before.instruments.filter(i => !next.instruments.some(n => n.id === i.id))) { const b = deletionBlockers(before, "instrument", i.id, events); if (b.length) throw new Error(`Suppression de « ${i.name} » impossible : ${b.join(" ")}`); }
+  for (const i of before.instruments.filter(i => !next.instruments.some(n => n.id === i.id))) if (safety.backup.portfolio.targets.some(t => t.weights.some(x => x.id === i.id))) throw new Error(`Suppression de « ${i.name} » impossible : une pondération ETF du PEA est enregistrée dans l’historique. Désactivez-le à la place.`);
   for (const i of before.instruments) if (next.instruments.find(n => n.id === i.id)?.accountId !== i.accountId && before.valuations.some(v => v.instrumentId === i.id)) throw new Error("Compte associé protégé : des valorisations existent.");
   const incoming = next.valuations.filter(v => !before.valuations.some(old => old.id === v.id));
   for (const old of before.instruments) if (safety.backup.ledger.events.some(e => e.instrumentId === old.id)) {

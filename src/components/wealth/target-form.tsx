@@ -8,7 +8,7 @@ import { notifyLocalData } from "@/lib/local-data-events";
 import { targetIssues, categoriesOf, classCategory, WEALTH_KEY, type Wealth, type TargetSet } from "@/lib/wealth";
 import { currentTargets, writeWealthTargets, writeEtfTargets } from "@/lib/target-change";
 import type { Portfolio } from "@/lib/portfolio";
-import { PORTFOLIO_KEY } from "@/lib/portfolio";
+import { PORTFOLIO_KEY, extraTargetWeights } from "@/lib/portfolio";
 
 const input = "w-24 rounded-md border border-input bg-surface px-2 py-1 text-right font-mono text-sm";
 const num = (s: string) => { const n = Number(s.replace(",", ".").trim()); return s.trim() === "" || !Number.isFinite(n) ? NaN : n; };
@@ -84,28 +84,37 @@ export function WealthTargetForm({ wealth, accounts }: { wealth: Wealth; account
   </section>;
 }
 
-/** ETF weights: same protections, history kept in the existing dated target versions. */
-export function EtfTargetForm({ portfolio }: { portfolio: Portfolio }) {
+/** PEA ETF weights: same protections, history kept in the existing dated target versions. `extras`: other active PEA ETF created in Gestion. */
+export function EtfTargetForm({ portfolio, extras = [] }: { portfolio: Portfolio; extras?: { id: string; name: string }[] }) {
   const [draft, setDraft] = useState<Record<string, string> | null>(null);
   const [expected, setExpected] = useState<Record<string, string | null> | null>(null);
   const [ok, setOk] = useState(false); const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
-  const weights = draft ? portfolio.positions.map(p => ({ id: p.id, weight: num(draft[p.id] ?? "") })) : [];
+  const current = new Map<string, number>([...portfolio.positions.map(p => [p.id, p.target] as const), ...extraTargetWeights(portfolio).map(w => [w.id, w.weight] as const)]);
+  // The reference ETF always carry a weight; another PEA ETF left empty has no objective.
+  const weights = draft ? [...portfolio.positions.map(p => ({ id: p.id, weight: num(draft[p.id] ?? "") })), ...extras.filter(e => (draft[e.id] ?? "").trim() !== "").map(e => ({ id: e.id, weight: num(draft[e.id] ?? "") }))] : [];
   const invalid = weights.some(w => Number.isNaN(w.weight) || w.weight < 0 || w.weight > 100);
   const total = weights.reduce((s, w) => s + (Number.isNaN(w.weight) ? 0 : w.weight), 0);
   const off = Math.abs(total - 100) > 0.01;
-  const changed = draft && portfolio.positions.some(p => weights.find(w => w.id === p.id)?.weight !== p.target);
+  const rows = [...portfolio.positions.map(p => ({ id: p.id, name: p.name })), ...extras];
+  const after = (id: string) => weights.find(w => w.id === id)?.weight ?? null;
+  const changes = draft ? [...rows, ...[...current.keys()].filter(id => !rows.some(r => r.id === id)).map(id => ({ id, name: portfolio.targets.find(t => t.id === portfolio.activeTargetId)?.weights.find(w => w.id === id)?.name ?? id }))].filter(r => (current.get(r.id) ?? null) !== after(r.id)) : [];
+  const changed = changes.length > 0;
+  const show = (v: number | null | undefined) => v === null || v === undefined ? "Objectif non défini" : fmt(v);
   function save() {
     if (!expected) return;
     try { writeEtfTargets(localStorage, weights, expected, downloadJson); notifyLocalData([PORTFOLIO_KEY]); setDraft(null); setMsg("Pondérations enregistrées et ajoutées à l’historique. Sauvegarde complète téléchargée."); }
     catch (e) { setErr(e instanceof Error ? e.message : "Enregistrement refusé."); }
   }
   return <section className="space-y-3" aria-label="Modifier les pondérations ETF">
-    <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="font-medium">Modifier les pondérations</h2>{!draft && <Button variant="outline" size="sm" onClick={() => { setDraft(Object.fromEntries(portfolio.positions.map(p => [p.id, String(p.target)]))); setExpected(snapshot(localStorage)); setOk(false); setErr(""); setMsg(""); }}><Pencil />Modifier les pondérations</Button>}</div>
+    <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="font-medium">Modifier les pondérations</h2>{!draft && <Button variant="outline" size="sm" onClick={() => { setDraft(Object.fromEntries(rows.map(r => [r.id, current.has(r.id) ? String(current.get(r.id)) : ""]))); setExpected(snapshot(localStorage)); setOk(false); setErr(""); setMsg(""); }}><Pencil />Modifier les pondérations</Button>}</div>
     {msg && <p role="status" className="text-sm">{msg}</p>}
     {draft && <div className="space-y-3 rounded-md border border-border p-4 text-sm">
       {portfolio.positions.map(p => <label key={p.id} className="flex items-center justify-between gap-2">{p.name}<input aria-label={p.name} inputMode="decimal" className={input} value={draft[p.id] ?? ""} onChange={e => { setDraft({ ...draft, [p.id]: e.target.value }); setOk(false); }} /></label>)}
+      {extras.map(p => <label key={p.id} className="flex items-center justify-between gap-2">{p.name}<input aria-label={p.name} inputMode="decimal" placeholder="non défini" className={input} value={draft[p.id] ?? ""} onChange={e => { setDraft({ ...draft, [p.id]: e.target.value }); setOk(false); }} /></label>)}
+      {extras.length > 0 && <p className="text-xs text-muted-foreground">Un champ vide pour un ETF ajouté dans Gestion signifie « Objectif non défini » : l’ETF et son historique sont conservés.</p>}
       <p className={off ? "text-destructive" : ""}>Total : {fmt(total)}{off ? " — doit être 100 %" : ""}</p>
       {invalid && <p role="alert" className="text-xs text-destructive">Chaque pondération doit être un nombre entre 0 et 100.</p>}
+      {changed && !invalid && !off && <ul className="text-xs">{changes.map(r => <li key={r.id}>{r.name} : {show(current.get(r.id))} → {show(after(r.id))}</li>)}</ul>}
       <p className="text-xs text-muted-foreground">Achat uniquement, aucune vente proposée, parts entières sur le PEA : règles inchangées.</p>
       <label className="flex items-start gap-2"><Checkbox checked={ok} disabled={!changed || invalid || off} onCheckedChange={c => setOk(c === true)} aria-label="Confirmer les pondérations" /><span>Je confirme ces nouvelles pondérations.</span></label>
       {err && <p role="alert" className="text-xs text-destructive">{err}</p>}

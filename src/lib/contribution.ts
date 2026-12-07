@@ -1,6 +1,6 @@
 import { computeRebalance, type Category } from "./rebalance";
 import { analyse, simulateContribution, unifiedLines, ETF_ACCOUNT, ETF_CLASS, type Holding, type Wealth } from "./wealth";
-import type { Portfolio } from "./portfolio";
+import type { Portfolio, Position } from "./portfolio";
 import { wholeUnitProposal } from "./whole-unit";
 
 /** Value of the account selector for the global optimisation. */
@@ -73,7 +73,8 @@ export function optimizeAllAccounts(portfolio: Portfolio, w: Wealth, amount: num
  * whole-unit investable version: only the PEA ETF cell is constrained to integer shares,
  * other classes accept any amount. Nothing is sold; overweight cells are diluted.
  */
-export function minimalToTargets(portfolio: Portfolio, w: Wealth) {
+/** `etfPositions`: the PEA pocket given to the whole-unit engine (the reference ETF plus any weighted PEA ETF from Gestion). */
+export function minimalToTargets(portfolio: Portfolio, w: Wealth, etfPositions: Position[] = portfolio.positions) {
   const { cells, unmapped } = allocationCells(portfolio, w);
   const before = analyse(portfolio, w);
   const base = computeRebalance(cellCategories(cells), 0);
@@ -89,7 +90,7 @@ export function minimalToTargets(portfolio: Portfolio, w: Wealth) {
   let etfPlan: ReturnType<typeof wholeUnitProposal> | null = null;
   if (etfCell && etfCell.value > 1e-9) {
     try {
-      const plan = wholeUnitProposal(portfolio.positions, etfCell.value, "budget");
+      const plan = wholeUnitProposal(etfPositions, etfCell.value, "budget");
       if (plan.valid) {
         etfPlan = plan;
         const realSplit = split.map(s => s === etfCell ? { ...s, value: plan.spent } : s);
