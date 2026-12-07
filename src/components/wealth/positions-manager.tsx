@@ -85,7 +85,7 @@ export function PositionsManager() {
       <tbody>{lines.map(l => { const h = l.ref; const sup = l.source === "support" ? l.instrument : undefined; const supQuote = sup ? snapshot.supports.find(s => s.instrument.id === sup.id)?.valuation?.quote : null; const etf = l.source === "etf" ? portfolio.positions.find(p => `etf:${p.id}` === l.id) : null; return <tr key={l.id} className="border-b border-border/60">
         <td className="px-2 py-2">{l.name}{etf && <span className="ml-2 rounded bg-secondary px-1.5 text-xs">ETF · cours Euronext</span>}</td>
         <td className="px-2 py-2 font-mono text-xs">{etf?.isin ?? h?.isin ?? sup?.isin}{(h?.ticker ?? sup?.ticker) && ` · ${h?.ticker ?? sup?.ticker}`}</td>
-        <td className="px-2 py-2">{accountName(l.accountId)}</td><td className="px-2 py-2">{n(l.classId ?? "", wealth.classes)}</td>
+        <td className="px-2 py-2">{accountName(l.accountId)}</td><td className="px-2 py-2">{l.classId ? n(l.classId, wealth.classes) : "Non classé"}</td>
         <td className="px-2 py-2 font-mono">{etf ? etf.quantity : sup ? (sup.quantity || "—") : h?.kind === "value" ? "—" : h?.quantity}</td>
         <td className="px-2 py-2 font-mono">{etf ? (etf.price ?? "—") : sup ? (supQuote?.price ?? "—") : h?.kind === "value" ? "—" : (h?.price ?? "—")}</td>
         <td className="px-2 py-2">{etf ? "EUR" : sup ? (supQuote?.currency ?? sup.currency) : h?.currency}</td><td className="px-2 py-2">{l.date ? new Date(l.date).toLocaleDateString("fr-FR") : "—"}</td>

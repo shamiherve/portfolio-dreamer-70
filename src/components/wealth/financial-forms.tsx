@@ -3,7 +3,7 @@ import { Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { field } from "./shared";
 import { accountTypes, instrumentTypes, type FinancialAccount, type FinancialInstrument, type Valuation } from "@/lib/financial-registry";
-import type { Wealth } from "@/lib/wealth";
+import { categoriesOf, classCategory, classHasTarget, type Wealth } from "@/lib/wealth";
 
 export function F({ name, children }: { name: string; children: ReactNode }) { return <label className="flex min-w-0 flex-col gap-1 text-xs text-muted-foreground"><span>{name}</span>{children}</label>; }
 function Actions({ cancel }: { cancel: () => void }) {
@@ -45,7 +45,7 @@ export function InstrumentForm({ initial, accounts, wealth, save, cancel, hasHis
       <F name="Devise"><input className={field} disabled={locked} pattern="[A-Z]{3}" maxLength={3} required value={d.currency} onChange={e => set({ currency: e.target.value.toUpperCase() })} /></F>
       <F name="Valorisation du support"><select className={field} disabled={locked} value={d.mode} onChange={e => set({ mode: e.target.value as FinancialInstrument["mode"] })}><option value="manual">Valeur manuelle en euros</option><option value="auto">Cours automatique</option></select></F>
       <F name="Quantité réelle"><input className={field} type="number" min="0" step="any" disabled={locked} value={d.quantity} onChange={e => set({ quantity: Number(e.target.value) })} /></F>
-      <F name="Classe existante (facultative)"><select className={field} disabled={locked} value={d.classId ?? ""} onChange={e => set({ classId: e.target.value || null })}><option value="">Aucune — hors périmètre cible figé</option>{wealth.classes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></F>
+      <F name="Classe d’actifs (facultative)"><select className={field} aria-label="Classe d’actifs" disabled={locked} value={d.classId ?? ""} onChange={e => set({ classId: e.target.value || null })}><option value="">Aucune — non classé</option>{categoriesOf(wealth).map(g => { const cs = wealth.classes.filter(c => classCategory(c) === g.id && (c.active !== false || c.id === d.classId)); return cs.length ? <optgroup key={g.id} label={g.name}>{cs.map(c => <option key={c.id} value={c.id}>{c.name}{c.active === false ? " (désactivée)" : ""}{classHasTarget(c) ? "" : " — objectif non défini"}</option>)}</optgroup> : null; })}{wealth.classes.filter(c => classCategory(c) === null || !categoriesOf(wealth).some(g => g.id === classCategory(c))).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></F>
       <F name="Statut du support"><select className={field} value={d.active ? "active" : "inactive"} onChange={e => set({ active: e.target.value === "active" })}><option value="active">Actif</option><option value="inactive">Inactif</option></select></F>
     </div>
     <Actions cancel={cancel} />

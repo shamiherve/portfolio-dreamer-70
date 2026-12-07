@@ -23,9 +23,10 @@ export function AllocationTable({ rows, label, children }: { rows: Row[]; label:
     <thead className="text-left text-xs text-muted-foreground"><tr className="border-b border-border">{[label, "Cible", "Actuel", "Valeur cible", "Valeur actuelle", "Écart pp", "Écart €", "Statut"].map(h => <th key={h} className="px-2 py-2 font-medium">{h}</th>)}</tr></thead>
     <tbody>{rows.map(r => <tr key={r.id} className="border-b border-border/60">
       <td className="px-2 py-2">{children ? children(r) : r.name}</td>
+      {r.noTarget ? <><td className="px-2 py-2 text-muted-foreground">Objectif non défini</td><td className="px-2 py-2 font-mono">{fmtPct(r.actual)}</td><td className="px-2 py-2 font-mono">—</td><td className="px-2 py-2 font-mono">{eur(r.value)}</td><td className="px-2 py-2 font-mono">—</td><td className="px-2 py-2 font-mono">—</td><td className="px-2 py-2 text-muted-foreground">Objectif non défini</td></> : <>
       <td className="px-2 py-2 font-mono">{fmtPct(r.target)}</td><td className="px-2 py-2 font-mono">{fmtPct(r.actual)}</td>
       <td className="px-2 py-2 font-mono">{eur(r.targetValue)}</td><td className="px-2 py-2 font-mono">{eur(r.value)}</td>
       <td className={`px-2 py-2 font-mono ${sevClass[r.severity]}`}>{fmtPp(r.diffPp)}</td><td className={`px-2 py-2 font-mono ${sevClass[r.severity]}`}>{r.diffEur >= 0 ? "+" : "−"}{eur(Math.abs(r.diffEur))}</td>
-      <td className={`px-2 py-2 ${sevClass[r.severity]}`}><span aria-hidden>● </span>{statusLabel[r.status]}</td>
+      <td className={`px-2 py-2 ${sevClass[r.severity]}`}><span aria-hidden>● </span>{statusLabel[r.status]}</td></>}
     </tr>)}</tbody></table></div>;
 }

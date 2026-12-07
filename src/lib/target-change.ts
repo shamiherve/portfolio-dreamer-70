@@ -8,7 +8,7 @@ import { PORTFOLIO_KEY, portfolioSchema, applyTargets, type Portfolio } from "./
  * complete backup downloaded first, append-only history, nothing else in the record may change.
  * Score denominators come from valuations, never from targets, so they are unaffected.
  */
-export const currentTargets = (w: Wealth): TargetSet => ({ accounts: w.accounts.map(a => ({ id: a.id, target: a.target })), classes: w.classes.map(c => ({ id: c.id, target: c.target })), mapping: w.mapping.map(m => ({ ...m })) });
+export const currentTargets = (w: Wealth): TargetSet => ({ accounts: w.accounts.map(a => ({ id: a.id, target: a.target })), classes: w.classes.map(c => c.targetDefined === false ? { id: c.id, target: c.target, defined: false } : { id: c.id, target: c.target }), mapping: w.mapping.map(m => ({ ...m })) });
 const stable = (v: unknown): string => JSON.stringify(v, (_k, x) => x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a.localeCompare(b))) : x);
 const ids = (t: TargetSet) => JSON.stringify([t.accounts.map(a => a.id), t.classes.map(c => c.id), t.mapping.map(m => `${m.accountId}|${m.classId}`)]);
 
@@ -19,7 +19,8 @@ export function applyWealthTargets(w: Wealth, next: TargetSet, at: string): Weal
   const result = wealthSchema.parse({
     ...w,
     accounts: w.accounts.map(a => ({ ...a, target: next.accounts.find(x => x.id === a.id)!.target })),
-    classes: w.classes.map(c => ({ ...c, target: next.classes.find(x => x.id === c.id)!.target })),
+    // An empty objective keeps the class explicitly undefined (0 in totals); a typed value defines it.
+    classes: w.classes.map(c => { const n = next.classes.find(x => x.id === c.id)!; const { targetDefined: _was, ...rest } = c; return n.defined === false ? { ...rest, target: 0, targetDefined: false } : { ...rest, target: n.target }; }),
     mapping: next.mapping.map(m => ({ ...m })),
     targetHistory: [...(w.targetHistory ?? []), { id: `targets:${at}`, at, before, after: next }],
     updatedAt: at,
@@ -35,7 +36,7 @@ export function writeWealthTargets(storage: LocalStorageAccess, next: TargetSet,
   if (raw === null) throw new Error("Objectifs patrimoniaux absents de ce navigateur : rien à modifier.");
   const before = wealthSchema.parse(JSON.parse(raw));
   const result = applyWealthTargets(before, next, new Date().toISOString());
-  const strip = (w: Wealth) => stable({ ...w, accounts: w.accounts.map(a => ({ ...a, target: 0 })), classes: w.classes.map(c => ({ ...c, target: 0 })), mapping: [], targetHistory: [], updatedAt: null });
+  const strip = (w: Wealth) => stable({ ...w, accounts: w.accounts.map(a => ({ ...a, target: 0 })), classes: w.classes.map(c => { const { targetDefined: _d, ...rest } = c; return { ...rest, target: 0 }; }), mapping: [], targetHistory: [], updatedAt: null });
   if (strip(before) !== strip(result)) throw new Error("Seuls les objectifs peuvent changer : refusé.");
   download(safety.content, safety.filename);
   atomicLocalWrite(storage, { [WEALTH_KEY]: JSON.stringify(result) }, safety.content, expected);

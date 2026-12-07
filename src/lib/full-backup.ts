@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { initialPortfolio, portfolioSchema, simulationsSchema, validTargets, PORTFOLIO_KEY, SIMULATIONS_KEY, type Portfolio } from "./portfolio";
-import { initialWealth, wealthSchema, holdingError, targetIssues, PARENT_GROUPS, ETF_ACCOUNT, ETF_CLASS, WEALTH_KEY, type Wealth } from "./wealth";
+import { initialWealth, wealthSchema, holdingError, targetIssues, PARENT_GROUPS, categoriesOf, ETF_ACCOUNT, ETF_CLASS, WEALTH_KEY, type Wealth } from "./wealth";
 
 export const FULL_BACKUP_FORMAT = "equilibre-full-backup";
 export const FULL_BACKUP_VERSION = 1;
@@ -51,6 +51,7 @@ export const fullBackupSchema = z.unknown().superRefine((raw, ctx) => {
   };
   unique(b.wealth.accounts.map(a => a.id), "Comptes");
   unique(b.wealth.classes.map(c => c.id), "Classes");
+  unique(categoriesOf(b.wealth).map(g => g.id), "Catégories");
   unique(b.wealth.holdings.map(h => h.id), "Positions non-ETF");
   unique(b.wealth.mapping.map(m => `${m.accountId}\u0000${m.classId}`), "Correspondances");
   unique(b.detachedTransactionPositionIds, "Références historiques");
@@ -67,7 +68,7 @@ export const fullBackupSchema = z.unknown().superRefine((raw, ctx) => {
       if (visited.has(parent)) { issues.push("Hiérarchie des classes cyclique."); break; }
       visited.add(parent);
       const next = b.wealth.classes.find(x => x.id === parent);
-      if (!next) { if (!Object.hasOwn(PARENT_GROUPS, parent)) issues.push("Classe parente inconnue."); break; }
+      if (!next) { if (!Object.hasOwn(PARENT_GROUPS, parent) && !categoriesOf(b.wealth).some(g => g.id === parent)) issues.push("Classe parente inconnue."); break; }
       parent = next.parent;
     }
   }

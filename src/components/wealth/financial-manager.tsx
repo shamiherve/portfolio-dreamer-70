@@ -20,6 +20,7 @@ import { AccountForm, InstrumentForm, ValuationForm } from "./financial-forms";
 import { FinancialHistory } from "./financial-history";
 import { buildWealthSnapshot } from "@/lib/wealth-snapshot";
 import { AccountValues } from "./account-values";
+import { ClassificationManager } from "./classification-manager";
 
 type Editor = { kind: "account"; value: FinancialAccount } | { kind: "instrument"; value: FinancialInstrument } | { kind: "valuation"; value: Valuation; instrument: FinancialInstrument };
 type Pending = { label: string; update: (r: FinancialRegistry) => FinancialRegistry; danger?: boolean; blockers?: string[]; fallback?: () => void };
@@ -29,7 +30,7 @@ export function FinancialManager({ focusInstrument }: { focusInstrument?: string
   const { registry, ready, error, setRegistry } = useFinancialRegistry();
   const [editor, setEditor] = useState<Editor | null>(null);
   const [expected, setExpected] = useState<Record<string, string | null> | null>(null);
-  const [tab, setTab] = useState<"accounts" | "instruments" | "values">(focusInstrument ? "instruments" : "accounts");
+  const [tab, setTab] = useState<"accounts" | "instruments" | "values" | "classes">(focusInstrument ? "instruments" : "accounts");
   const [msg, setMsg] = useState("");
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
@@ -84,7 +85,7 @@ export function FinancialManager({ focusInstrument }: { focusInstrument?: string
     {(error || pe || we || failure) && <p role="alert" className="text-sm text-destructive">{error ?? pe ?? we ?? failure}</p>}
     {msg && <p role="status" className="text-sm text-success">{msg}</p>}
     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3">
-      <div role="tablist" aria-label="Gestion financière" className="flex flex-wrap gap-1">{([["accounts", "Comptes"], ["instruments", "Instruments"], ["values", "Valorisations"]] as const).map(([id, label]) => <Button role="tab" aria-selected={tab === id} key={id} variant={tab === id ? "default" : "ghost"} size="sm" onClick={() => { setTab(id); setEditor(null); setPending(null); }}>{label}</Button>)}</div>
+      <div role="tablist" aria-label="Gestion financière" className="flex flex-wrap gap-1">{([["accounts", "Comptes"], ["instruments", "Instruments"], ["values", "Valorisations"], ["classes", "Catégories et classes"]] as const).map(([id, label]) => <Button role="tab" aria-selected={tab === id} key={id} variant={tab === id ? "default" : "ghost"} size="sm" onClick={() => { setTab(id); setEditor(null); setPending(null); }}>{label}</Button>)}</div>
       {tab === "accounts" && <Button size="sm" disabled={blocked} onClick={() => start({ kind: "account", value: { id: makeId(), legacyId: null, name: "", type: "other", institution: "", currency: "EUR", openedAt: null, mode: "manual", active: true, targetAccountId: null } })}><Plus />Créer un compte</Button>}
       {tab === "instruments" && <Button size="sm" disabled={blocked || !accounts.some(a => a.active)} onClick={() => start({ kind: "instrument", value: { id: makeId(), legacyRef: null, accountId: accounts.find(a => !a.legacyId && a.active)?.id ?? accounts.find(a => a.active)?.id ?? "", name: "", isin: "", ticker: "", exchange: "", currency: "EUR", type: "other", mode: "manual", active: true, classId: null, quantity: 0 } })}><Plus />Créer un instrument</Button>}
     </div>
@@ -97,7 +98,8 @@ export function FinancialManager({ focusInstrument }: { focusInstrument?: string
     {editor?.kind === "account" && <AccountForm key={editor.value.id} initial={editor.value} wealth={wealth} cancel={() => setEditor(null)} save={a => apply(r => saveAccount(r, a))} />}
     {editor?.kind === "instrument" && <InstrumentForm key={editor.value.id} initial={editor.value} wealth={wealth} accounts={accounts} hasHistory={registry.valuations.some(v => v.instrumentId === editor.value.id)} cancel={() => setEditor(null)} save={i => apply(r => saveInstrument(r, i))} />}
     {editor?.kind === "valuation" && <ValuationForm key={editor.value.id} initial={editor.value} instrument={editor.instrument} cancel={() => setEditor(null)} save={v => apply(r => appendValuation(r, { ...v, at: new Date().toISOString() }, new Date().toISOString()))} />}
-    {tab !== "values" && <RegistryJournal registry={registry} kind={tab === "accounts" ? "account" : "instrument"} />}
+    {(tab === "accounts" || tab === "instruments") && <RegistryJournal registry={registry} kind={tab === "accounts" ? "account" : "instrument"} />}
+    {tab === "classes" && <ClassificationManager wealth={wealth} blocked={blocked} classCounts={instruments.reduce<Record<string, number>>((m, i) => { if (i.classId) m[i.classId] = (m[i.classId] ?? 0) + 1; return m; }, {})} />}
     {tab === "accounts" && <>
       {!blocked && <AccountValues snapshot={current} />}
       <div className="overflow-x-auto"><table className="w-full min-w-[720px] text-left text-sm"><thead className="text-xs text-muted-foreground"><tr>{["Compte", "Type", "Établissement", "Enveloppe cible", "Devise", "Ouverture", "Valorisation", "Statut", ""].map((h, k) => <th key={k} className="p-2">{h}</th>)}</tr></thead><tbody>{accounts.map(a => <tr key={a.id} className="border-t border-border"><td className="p-2 font-medium">{a.name}</td><td className="p-2">{accountTypes[a.type]}</td><td className="p-2">{a.institution || "Non renseigné"}</td><td className="p-2">{wealth.accounts.find(x => x.id === a.targetAccountId)?.name ?? "Aucune"}</td><td className="p-2">{a.currency}</td><td className="p-2">{a.openedAt ?? "—"}</td><td className="p-2">{a.mode === "auto" ? "Automatique" : "Manuelle"}</td><td className="p-2">{a.active ? "Actif" : "Inactif"}<Changed at={lastChange(registry, "account", a.id)} /></td><td className="p-2"><div className="flex gap-1"><Button size="icon" variant="ghost" title={`Modifier ${a.name}`} aria-label={`Modifier le compte ${a.name}`} disabled={blocked} onClick={() => start({ kind: "account", value: a })}><Pencil /></Button><Button size="icon" variant="ghost" title={a.active ? "Désactiver" : "Réactiver"} aria-label={`${a.active ? "Désactiver" : "Réactiver"} le compte ${a.name}`} disabled={blocked} onClick={() => toggleAccount(a)}><Power /></Button>{!a.legacyId && <Button size="icon" variant="ghost" title="Supprimer" aria-label={`Supprimer le compte ${a.name}`} disabled={blocked} onClick={() => askDelete("account", a.id, a.name, () => toggleAccount({ ...a, active: true }))}><Trash2 /></Button>}</div></td></tr>)}</tbody></table></div>

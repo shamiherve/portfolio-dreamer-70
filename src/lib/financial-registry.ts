@@ -259,7 +259,8 @@ export function withLinkedSupports(r: FinancialRegistry, w: Wealth, date: string
   const base = { isin: "", ticker: "", exchange: "", kind: "value" as const, currency: "EUR", quantity: 0, price: null, fxRate: 1, fractional: false };
   const supports = registryLines(r, w, date, events).flatMap(l => {
     const env = envOf(l.instrument.accountId), cls = l.instrument.classId;
-    if (!env || !cls || !w.classes.some(c => c.id === cls) || !l.value) return [];
+    // A class without a defined objective stays outside the score scope until the user sets one.
+    if (!env || !cls || !w.classes.some(c => c.id === cls && c.targetDefined !== false) || !l.value) return [];
     return [{ ...base, id: `reg:${l.instrument.id}`, name: l.instrument.name, isin: l.instrument.isin, ticker: l.instrument.ticker, exchange: l.instrument.exchange, accountId: env, classId: cls, value: l.value, priceDate: l.valuation?.date ?? l.flows.reduce<string | null>((m, e) => !m || e.operationDate > m ? e.operationDate : m, null) }];
   });
   const cash = visibleAccounts(r, w).filter(a => !a.legacyId && a.active).flatMap(a => {

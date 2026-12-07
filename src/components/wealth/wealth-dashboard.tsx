@@ -86,7 +86,7 @@ export function WealthDashboard() {
         </div>
       </div>
       <div className="space-y-2"><div className="flex items-center justify-between"><h2 className="text-lg font-semibold">Écart aux objectifs</h2><Link to="/allocation" className="text-sm underline">Voir les objectifs</Link></div>
-        <ul className="divide-y divide-border rounded-lg border border-border bg-surface text-sm">{gapRows.map(r => <li key={r.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-3 py-2"><span className="min-w-0 truncate">{r.name}</span><span className={`font-mono font-medium ${sevClass[r.severity]}`}>{gapIcon(r.status)} {fmtPp(r.diffPp)} <span className="font-sans text-xs">{gapLabel[r.status]}</span></span></li>)}</ul>
+        <ul className="divide-y divide-border rounded-lg border border-border bg-surface text-sm">{gapRows.map(r => <li key={r.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-3 py-2"><span className="min-w-0 truncate">{r.name}</span>{r.noTarget ? <span className="text-xs text-muted-foreground">Objectif non défini</span> : <span className={`font-mono font-medium ${sevClass[r.severity]}`}>{gapIcon(r.status)} {fmtPp(r.diffPp)} <span className="font-sans text-xs">{gapLabel[r.status]}</span></span>}</li>)}</ul>
         <p className="text-sm text-muted-foreground">{under[0] ? `Rééquilibrage prioritaire par apport : ${under[0].name} (${eur(Math.abs(under[0].diffEur))} sous l’objectif).` : "Aucune classe en dessous de son objectif."}</p>
       </div>
     </section>
@@ -94,9 +94,9 @@ export function WealthDashboard() {
     <div className="space-y-2">
       <Fold title="Détail complet des objectifs et des écarts">
         <div className="grid gap-4 sm:grid-cols-2"><Donut title="Objectif par classe" data={a.classRows.map(r => ({ name: r.name, value: r.targetValue, pct: r.target }))} /><Donut title="Objectif par compte" data={a.accountRows.map(r => ({ name: r.name, value: r.targetValue, pct: r.target }))} /></div>
-        {a.parents.map(p => <p key={p.id} className="text-sm"><strong>{p.name}</strong> (catégorie parente, non additionnée) : cible {fmtPct(p.target)} · actuel {fmtPct(p.actual)} · {eur(p.value)} = {p.children.map(c => name(c, wealth.classes)).join(" + ")}</p>)}
+        {a.parents.map(p => <p key={p.id} className="text-sm"><strong>{p.name}</strong> (grande catégorie, non additionnée) : cible {p.noTarget ? "non définie" : fmtPct(p.target)} · actuel {fmtPct(p.actual)} · {eur(p.value)} = {p.children.map(c => name(c, wealth.classes)).join(" + ")}</p>)}
         <h3 className="font-medium">Cible vs actuel — classes d’actifs</h3>
-        <AllocationTable label="Classe d’actifs" rows={a.classRows}>{r => { const c = wealth.classes.find(x => x.id === r.id); return c?.parent ? <span className="pl-4 before:mr-1 before:content-['↳']">{r.name}</span> : r.name; }}</AllocationTable>
+        <AllocationTable label="Classe d’actifs" rows={a.classRows}>{r => { const c = wealth.classes.find(x => x.id === r.id); return c?.parent ? <span className="pl-4 before:mr-1 before:content-['↳']">{r.name}{c.active === false && " (désactivée)"}</span> : r.name; }}</AllocationTable>
         {a.lines.filter(l => l.classId === UNINVESTED_CLASS).map(l => <p key={l.id} className="text-sm">{l.name} : <span className="font-mono">{eur(l.value)}</span> ({fmtPct(a.total > 0 ? l.value / a.total * 100 : 0)} du total) — sans classe d’actifs cible ; comptées dans le total et dans leur compte, pas dans les classes.</p>)}
         <h3 className="font-medium">Cible vs actuel — comptes</h3><AllocationTable label="Compte" rows={a.accountRows} />
       </Fold>

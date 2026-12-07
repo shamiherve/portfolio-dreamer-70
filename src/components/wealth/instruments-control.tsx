@@ -6,7 +6,7 @@ import { useWealth } from "@/lib/use-wealth";
 import { useMarket } from "@/lib/use-market";
 import { acceptPending, marketOf, setMarketOption } from "@/lib/market-merge";
 import { kindLabel, quoteKind } from "@/lib/market";
-import { holdingValue, type Holding } from "@/lib/wealth";
+import { holdingValue, categoriesOf, classCategory, classHasTarget, type Holding } from "@/lib/wealth";
 import { eur } from "@/lib/rebalance";
 import { field } from "./shared";
 import { QuoteStatusPanel } from "./quote-status";
@@ -104,6 +104,7 @@ export function InstrumentsControl() {
       {registry.instruments.filter(i => !i.legacyRef).map(i => { const c = controlSheet(registry, i, new Date().toISOString().slice(0, 10)); const item = "text-xs text-muted-foreground"; return <article key={i.id} className="space-y-2 rounded-lg border border-border bg-surface p-4 text-sm" aria-label={`Contrôle ${c.name}`}>
         <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-medium">{c.name}{!c.active && <span className="ml-2 text-xs font-normal text-muted-foreground">(désactivé)</span>}</h3><span className={`text-xs font-medium ${SHEET_TONE[c.status]}`}>{CONTROL_STATUS[c.status]}</span></div>
         <p className="text-xs text-muted-foreground">{c.statusNote}</p>
+        <p className="text-xs">Classement : {(() => { const cls = wealth.classes.find(k => k.id === i.classId); if (!cls) return "Non classé"; const cat = categoriesOf(wealth).find(g => g.id === classCategory(cls)); return `${cat ? `${cat.name} › ` : ""}${cls.name}${cls.active === false ? " (classe désactivée)" : ""} — ${classHasTarget(cls) ? `objectif ${cls.target} %` : "objectif non défini"}`; })()}</p>
         <div className="grid gap-3 md:grid-cols-2">
           <div><p className={item}>Données saisies à l’origine</p><p className="font-mono text-xs">{c.original ? `${ident(c.original)} — créé le ${ts(c.originalAt)}` : "Non enregistrées (fiche créée avant le journal des modifications)"}</p><p className="font-mono text-xs text-muted-foreground">Fiche actuelle : {ident(c.current)}</p></div>
           <div><p className={item}>Données vérifiées</p><p className="font-mono text-xs">{c.verified ? `${c.verified.isin || "ISIN —"} · ${c.verified.symbol || "symbole —"} · ${c.verified.exchange || "place —"} · ${c.verified.currency}` : "Aucune vérification de marché enregistrée"}</p></div>

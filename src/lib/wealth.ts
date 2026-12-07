@@ -6,11 +6,14 @@ export const WEALTH_KEY = "equilibre.wealth.v1";
 const pctSchema = z.number().finite().min(0).max(100);
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 export const accountSchema = z.object({ id: z.string().min(1), name: z.string().trim().min(1), target: pctSchema, fractionalAllowed: z.boolean() });
-export const assetClassSchema = z.object({ id: z.string().min(1), name: z.string().trim().min(1), parent: z.string().nullable(), target: pctSchema });
+/** `active` and `targetDefined` are optional so existing records stay byte-identical: absent means active with a defined objective. */
+export const assetClassSchema = z.object({ id: z.string().min(1), name: z.string().trim().min(1), parent: z.string().nullable(), target: pctSchema, active: z.boolean().optional(), targetDefined: z.boolean().optional() });
+export const categorySchema = z.object({ id: z.string().min(1), name: z.string().trim().min(1), active: z.boolean() });
+export type Category = z.infer<typeof categorySchema>;
 export const mappingSchema = z.object({ accountId: z.string().min(1), classId: z.string().min(1), target: pctSchema });
 const iso = z.string().datetime();
 /** Snapshot of the global targets (accounts, classes, account × class) kept in the append-only target history. */
-export const targetSetSchema = z.object({ accounts: z.array(z.object({ id: z.string(), target: pctSchema })), classes: z.array(z.object({ id: z.string(), target: pctSchema })), mapping: z.array(mappingSchema) });
+export const targetSetSchema = z.object({ accounts: z.array(z.object({ id: z.string(), target: pctSchema })), classes: z.array(z.object({ id: z.string(), target: pctSchema, defined: z.boolean().optional() })), mapping: z.array(mappingSchema) });
 export type TargetSet = z.infer<typeof targetSetSchema>;
 /** Market data is kept apart from the position itself: quantities are never touched by updates. */
 const quoteSource = z.object({ provider: z.enum(["yahoo", "euronext"]), symbol: z.string(), exchange: z.string(), fallback: z.boolean() });
@@ -39,6 +42,8 @@ export const wealthSchema = z.object({
   version: z.literal(1), accounts: z.array(accountSchema).min(1), classes: z.array(assetClassSchema).min(1),
   mapping: z.array(mappingSchema), holdings: z.array(holdingSchema), updatedAt: z.string().datetime().nullable(),
   targetHistory: z.array(z.object({ id: z.string().min(1), at: iso, before: z.lazy(() => targetSetSchema), after: z.lazy(() => targetSetSchema) })).optional(),
+  categories: z.array(categorySchema).optional(),
+  classificationHistory: z.array(z.object({ id: z.string().min(1), at: iso, label: z.string() })).optional(),
   marketMeta: z.object({ lastSuccess: iso.nullable(), lastFailure: iso.nullable(), lastError: z.string().nullable(), lastAttempt: iso.nullable(), fxDate: date.nullable() }).optional(),
 });
 export type Account = z.infer<typeof accountSchema>;
@@ -48,6 +53,17 @@ export type Wealth = z.infer<typeof wealthSchema>;
 export const ETF_ACCOUNT = "pea";
 export const ETF_CLASS = "etf";
 export const PARENT_GROUPS: Record<string, string> = { equity: "Actions" };
+/** Initial classification, used until the user saves their own categories; never written at hydration. */
+export const DEFAULT_CATEGORIES: Category[] = [
+  { id: "equity", name: "Actions", active: true }, { id: "fixed-income", name: "Fonds & obligations", active: true },
+  { id: "metals", name: "Métaux précieux", active: true }, { id: "real-estate", name: "Immobilier & actifs non cotés", active: true },
+  { id: "alternatives", name: "Actifs alternatifs", active: true },
+];
+/** Display grouping of the two original top-level classes; their stored `parent` stays null until the user changes it. */
+const DEFAULT_CLASS_CATEGORY: Record<string, string> = { bonds: "fixed-income", gold: "metals" };
+export const categoriesOf = (w: Pick<Wealth, "categories">): Category[] => w.categories ?? DEFAULT_CATEGORIES;
+export const classCategory = (c: Pick<AssetClass, "id" | "parent">): string | null => c.parent ?? DEFAULT_CLASS_CATEGORY[c.id] ?? null;
+export const classHasTarget = (c: Pick<AssetClass, "targetDefined">) => c.targetDefined !== false;
 
 export function initialWealth(): Wealth {
   return {
@@ -134,11 +150,13 @@ export function unifiedLines(portfolio: Portfolio, w: Wealth): Line[] {
 }
 
 export type Status = "under" | "balanced" | "over";
-export interface Row { id: string; name: string; target: number; actual: number; targetValue: number; value: number; diffPp: number; diffEur: number; status: Status; severity: "ok" | "moderate" | "high" }
+export interface Row { id: string; name: string; target: number; actual: number; targetValue: number; value: number; diffPp: number; diffEur: number; status: Status; severity: "ok" | "moderate" | "high"; noTarget?: boolean }
 export const BALANCED_PP = 1; export const MODERATE_PP = 3;
-function rows(items: { id: string; name: string; target: number }[], values: Map<string, number>, total: number): Row[] {
+function rows(items: { id: string; name: string; target: number; noTarget?: boolean }[], values: Map<string, number>, total: number): Row[] {
   return items.map(i => {
     const value = values.get(i.id) ?? 0; const actual = total > 0 ? value / total * 100 : 0; const targetValue = total * i.target / 100;
+    // A class without a defined objective stays visible with its value but carries no gap: it never moves a score.
+    if (i.noTarget) return { id: i.id, name: i.name, target: 0, actual, targetValue: 0, value, diffPp: 0, diffEur: 0, status: "balanced", severity: "ok", noTarget: true };
     const diffPp = actual - i.target; const a = Math.abs(diffPp);
     return { id: i.id, name: i.name, target: i.target, actual, targetValue, value, diffPp, diffEur: value - targetValue,
       status: a <= BALANCED_PP ? "balanced" : diffPp < 0 ? "under" : "over", severity: a <= BALANCED_PP ? "ok" : a <= MODERATE_PP ? "moderate" : "high" };
@@ -160,9 +178,10 @@ export function analyse(portfolio: Portfolio, w: Wealth) {
   const lines = unifiedLines(portfolio, w);
   const total = sum(lines.map(l => l.value));
   const by = (key: "accountId" | "classId") => { const m = new Map<string, number>(); for (const l of lines) m.set(l[key], (m.get(l[key]) ?? 0) + l.value); return m; };
-  const classRows = rows(w.classes, by("classId"), total);
+  const classValues = by("classId");
+  const classRows = rows(w.classes.filter(c => c.active !== false || c.target > 0 || (classValues.get(c.id) ?? 0) > 0).map(c => ({ id: c.id, name: c.name, target: c.target, noTarget: !classHasTarget(c) })), classValues, total);
   const accountRows = rows(w.accounts, by("accountId"), total);
-  const parents = Object.entries(PARENT_GROUPS).map(([id, name]) => { const kids = classRows.filter(r => w.classes.find(c => c.id === r.id)?.parent === id); return { id, name, target: sum(kids.map(k => k.target)), actual: sum(kids.map(k => k.actual)), value: sum(kids.map(k => k.value)), children: kids.map(k => k.id) }; });
+  const parents = categoriesOf(w).map(({ id, name }) => { const kids = classRows.filter(r => { const c = w.classes.find(x => x.id === r.id); return c ? classCategory(c) === id : false; }); return { id, name, target: sum(kids.map(k => k.target)), actual: sum(kids.map(k => k.actual)), value: sum(kids.map(k => k.value)), children: kids.map(k => k.id), noTarget: kids.length > 0 && kids.every(k => k.noTarget === true) }; }).filter(g => g.children.length > 0);
   const classScore = dimensionScore(classRows, total); const accountScore = dimensionScore(accountRows, total);
   const score = classScore === null || accountScore === null ? null : (classScore + accountScore) / 2;
   const unvalued = portfolio.positions.filter(p => p.quantity > 0 && p.price === null).map(p => p.name).concat(w.holdings.filter(h => h.kind === "quantity" && h.quantity > 0 && h.price === null).map(h => h.name));
