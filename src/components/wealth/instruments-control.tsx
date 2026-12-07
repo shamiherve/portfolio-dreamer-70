@@ -68,12 +68,12 @@ export function InstrumentsControl() {
           <label key={k} className="text-xs text-muted-foreground">{l}<select aria-label={`Filtrer par ${l}`} className={field} value={filters[k]} onChange={e => setFilters(f => ({ ...f, [k]: e.target.value }))}><option value="">Tous</option>{o.map(x => <option key={x}>{x}</option>)}</select></label>)}
       </div>
       <div className="overflow-x-auto"><table className="w-full min-w-[1100px] text-sm">
-        <thead className="text-left text-xs text-muted-foreground"><tr className="border-b border-border">{head.map(([k, l]) => <th key={k} className="px-2 py-2 font-medium"><button className="hover:underline" onClick={() => setSort(k)}>{l}{sort === k ? " ↓" : ""}</button></th>)}<th /></tr></thead>
+        <thead className="text-left text-xs text-muted-foreground"><tr className="border-b border-border">{head.map(([k, l]) => <th key={k} className={`px-2 py-2 font-medium ${k === "price" || k === "value" ? "num" : ""}`}><button className="hover:underline" onClick={() => setSort(k)}>{l}{sort === k ? " ↓" : ""}</button></th>)}<th /></tr></thead>
         <tbody>{shown.map(r => <tr key={r.id} className="border-b border-border/60">
           <td className="px-2 py-2">{r.name}</td><td className="px-2 py-2 font-mono text-xs">{r.isin || "—"}</td><td className="px-2 py-2 font-mono text-xs">{r.ticker || "—"}</td>
           <td className="px-2 py-2">{r.exchange || "—"}</td><td className="px-2 py-2">{r.account}</td><td className="px-2 py-2">{r.h?.kind === "value" ? "EUR" : r.currency}</td>
-          <td className="px-2 py-2 font-mono">{r.price !== null ? `${r.price.toLocaleString("fr-FR", { maximumFractionDigits: 4 })} ${r.currency}` : "—"}</td>
-          <td className="px-2 py-2 font-mono">{r.value === null ? "Non renseignée / indisponible" : eur(r.value)}</td><td className="px-2 py-2">{r.provider}</td><td className="px-2 py-2 text-xs">{ts(r.updated)}</td>
+          <td className="num px-2 py-2 font-mono">{r.price !== null ? `${r.price.toLocaleString("fr-FR", { maximumFractionDigits: 4 })} ${r.currency}` : "—"}</td>
+          <td className="num px-2 py-2 font-mono">{r.value === null ? "Non renseignée / indisponible" : eur(r.value)}</td><td className="px-2 py-2">{r.provider}</td><td className="px-2 py-2 text-xs">{ts(r.updated)}</td>
           <td className={`px-2 py-2 text-xs ${tone(r.quote)}`}>{QS[r.quote]}</td>
           <td className="px-2 py-2">{r.h && r.h.kind === "quantity" && <Button size="icon" variant="ghost" aria-label={`Actualiser ${r.name}`} disabled={market.busy !== null} onClick={() => void market.refresh([r.id])}><RefreshCw className={market.busy === r.h.id ? "animate-spin" : ""} /></Button>}</td>
         </tr>)}</tbody>

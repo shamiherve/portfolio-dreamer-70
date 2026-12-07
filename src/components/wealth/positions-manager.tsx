@@ -81,18 +81,18 @@ export function PositionsManager() {
     {pending && <FinancialEditConfirm changes={pending.changes} onConfirm={confirmPending} onCancel={() => setPending(null)} />}
     {msg && <p className="text-sm text-muted-foreground" role="status">{msg}</p>}
     <div className="overflow-x-auto"><table className="w-full min-w-[860px] text-sm">
-      <thead className="text-left text-xs text-muted-foreground"><tr className="border-b border-border">{["Nom", "ISIN / Ticker", "Compte", "Classe", "Quantité", "Cours", "Devise", "Mise à jour", "Valeur €", ""].map(h => <th key={h} className="px-2 py-2 font-medium">{h}</th>)}</tr></thead>
+      <thead className="text-left text-xs text-muted-foreground"><tr className="border-b border-border">{["Nom", "ISIN / Ticker", "Compte", "Classe", "Quantité", "Cours", "Devise", "Mise à jour", "Valeur €", ""].map((h, i) => <th key={h} className={`px-2 py-2 font-medium ${[4, 5, 8].includes(i) ? "num" : ""}`}>{h}</th>)}</tr></thead>
       <tbody>{lines.map(l => { const h = l.ref; const sup = l.source === "support" ? l.instrument : undefined; const supQuote = sup ? snapshot.supports.find(s => s.instrument.id === sup.id)?.valuation?.quote : null; const etf = l.source === "etf" ? portfolio.positions.find(p => `etf:${p.id}` === l.id) : null; return <tr key={l.id} className="border-b border-border/60">
         <td className="px-2 py-2">{l.name}{etf && <span className="ml-2 rounded bg-secondary px-1.5 text-xs">ETF · cours Euronext</span>}</td>
-        <td className="px-2 py-2 font-mono text-xs">{etf?.isin ?? h?.isin ?? sup?.isin}{(h?.ticker ?? sup?.ticker) && ` · ${h?.ticker ?? sup?.ticker}`}</td>
+        <td className="whitespace-nowrap px-2 py-2 font-mono text-xs">{etf?.isin ?? h?.isin ?? sup?.isin}{(h?.ticker ?? sup?.ticker) && ` · ${h?.ticker ?? sup?.ticker}`}</td>
         <td className="px-2 py-2">{accountName(l.accountId)}</td><td className="px-2 py-2">{l.classId ? n(l.classId, wealth.classes) : "Non classé"}</td>
-        <td className="px-2 py-2 font-mono">{etf ? etf.quantity : sup ? (sup.quantity || "—") : h?.kind === "value" ? "—" : h?.quantity}</td>
-        <td className="px-2 py-2 font-mono">{etf ? (etf.price ?? "—") : sup ? (supQuote?.price ?? "—") : h?.kind === "value" ? "—" : (h?.price ?? "—")}</td>
+        <td className="num px-2 py-2 font-mono">{etf ? etf.quantity : sup ? (sup.quantity || "—") : h?.kind === "value" ? "—" : h?.quantity}</td>
+        <td className="num px-2 py-2 font-mono">{etf ? (etf.price ?? "—") : sup ? (supQuote?.price ?? "—") : h?.kind === "value" ? "—" : (h?.price ?? "—")}</td>
         <td className="px-2 py-2">{etf ? "EUR" : sup ? (supQuote?.currency ?? sup.currency) : h?.currency}</td><td className="px-2 py-2">{l.date ? new Date(l.date).toLocaleDateString("fr-FR") : "—"}</td>
-        <td className="px-2 py-2 font-mono">{l.value === null ? (sup ? "Non renseignée (non comptée)" : "Indisponible") : eur(l.value)}</td>
+        <td className="num px-2 py-2 font-mono">{l.value === null ? (sup ? "Non renseignée (non comptée)" : "Indisponible") : eur(l.value)}</td>
         <td className="px-2 py-2 text-right">{etf ? <Link to="/" className="text-xs underline">Gérer</Link> : sup ? <Link to="/gestion" search={{ instrument: sup.id }} className="text-xs underline" aria-label={`Ouvrir ${l.name} dans Gestion`}>Gestion</Link> : h && <span className="inline-flex gap-1"><Button size="icon" variant="ghost" aria-label={`Modifier ${l.name}`} onClick={() => setEditing(h)}><Pencil /></Button></span>}</td>
       </tr>; })}</tbody>
-      <tfoot><tr><td colSpan={8} className="px-2 py-2 font-medium">Total des positions individuelles{lines.some(l => l.value === null && l.source !== "support") ? " connues (incomplet)" : ""}</td><td className="px-2 py-2 font-mono font-medium">{eur(lines.reduce((s, l) => s + (l.value ?? 0), 0))}</td><td /></tr></tfoot>
+      <tfoot><tr><td colSpan={8} className="px-2 py-2 font-medium">Total des positions individuelles{lines.some(l => l.value === null && l.source !== "support") ? " connues (incomplet)" : ""}</td><td className="num px-2 py-2 font-mono font-medium">{eur(lines.reduce((s, l) => s + (l.value ?? 0), 0))}</td><td /></tr></tfoot>
     </table></div>
     <p className="text-xs text-muted-foreground">Les ETF sont consultables dans le Portefeuille ETF ; les instruments créés dans Gestion se modifient depuis Gestion.</p>
     <Button asChild variant="link" className="p-0"><Link to="/">Consulter les ETF détenus</Link></Button>

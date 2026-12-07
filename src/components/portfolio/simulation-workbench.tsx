@@ -148,7 +148,7 @@ export function SimulationWorkbench() {
                             aria-label="Nom de la catégorie"
                             value={line.name}
                             onChange={(e) => update(line.id, { name: e.target.value })}
-                            className="w-full min-w-32 border-none bg-transparent p-0 text-sm font-medium outline-none"
+                            className="w-full min-w-44 border-none bg-transparent p-0 text-sm font-medium outline-none"
                           />
                         </td>
                         <td className="px-4 py-3 text-right">

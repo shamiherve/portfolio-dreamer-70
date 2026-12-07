@@ -64,7 +64,7 @@ export function WealthDashboard() {
   const overall = a.total > 0 ? a.classRows.reduce((s, r) => s + Math.abs(r.diffPp), 0) / 2 : 0;
   const cov = snapshot.coverage;
   const gapRows = [...a.classRows].sort((x, y) => Math.abs(y.diffPp) - Math.abs(x.diffPp));
-  return <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
+  return <main className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6">
     <header className="flex flex-wrap items-end justify-between gap-2">
       <div><p className="text-xs uppercase tracking-wide text-muted-foreground">Vue globale</p><h1 className="text-2xl font-semibold">Dashboard Patrimonial</h1></div>
       <div className="flex flex-wrap items-center gap-2"><p className="text-xs text-muted-foreground">Dernière valorisation : {a.lastDate ? new Date(a.lastDate).toLocaleDateString("fr-FR") : "—"}</p><Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => { void quotes.refresh(); void market.refresh(); }} disabled={market.busy !== null || quotes.loading}><RefreshCw className={market.busy !== null || quotes.loading ? "animate-spin" : ""} />Actualiser tous les cours</Button></div>
@@ -93,7 +93,7 @@ export function WealthDashboard() {
         </div>
       </div>
       <div className="space-y-2"><div className="flex items-center justify-between"><h2 className="text-lg font-semibold">Écart aux objectifs</h2><Link to="/allocation" className="text-sm underline">Voir les objectifs</Link></div>
-        <ul className="divide-y divide-border rounded-lg border border-border bg-surface text-sm">{gapRows.map(r => <li key={r.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 px-3 py-2"><span className="min-w-0 truncate">{r.name}</span>{r.noTarget ? <span className="text-xs text-muted-foreground">Objectif non défini</span> : <span className={`font-mono font-medium ${sevClass[r.severity]}`}>{gapIcon(r.status)} {fmtPp(r.diffPp)} <span className="font-sans text-xs">{gapLabel[r.status]}</span></span>}</li>)}</ul>
+        <ul className="grid grid-cols-[minmax(0,1fr)_auto_auto] divide-y divide-border rounded-lg border border-border bg-surface text-sm">{gapRows.map(r => <li key={r.id} className="col-span-3 grid grid-cols-subgrid items-center gap-x-3 px-3 py-2"><span className="min-w-0 break-words">{r.name}</span>{" "}{r.noTarget ? <span className="col-span-2 text-right text-xs text-muted-foreground">Objectif non défini</span> : <><span className={`num font-mono font-medium ${sevClass[r.severity]}`}>{fmtPp(r.diffPp)}</span>{" "}<span className={`whitespace-nowrap text-xs font-medium ${sevClass[r.severity]}`}><span aria-hidden>{gapIcon(r.status)} </span>{gapLabel[r.status]}</span></>}</li>)}</ul>
         <p className="text-sm text-muted-foreground">{under[0] ? `Rééquilibrage prioritaire par apport : ${under[0].name} (${eur(Math.abs(under[0].diffEur))} sous l’objectif).` : "Aucune classe en dessous de son objectif."}</p>
       </div>
     </section>
@@ -105,8 +105,8 @@ export function WealthDashboard() {
           <Mini label="Valeur concernée par des anomalies" v={eur(cov.anomalyValue)} /><Mini label="Nombre d’anomalies" v={String(cov.count)} />
         </div>
         {cov.count === 0 ? <p className="text-sm text-muted-foreground">Aucune anomalie : chaque actif a une classe et un compte dotés d’un objectif.</p>
-          : <div className="overflow-x-auto"><table className="w-full min-w-[820px] text-left text-sm" aria-label="Anomalies du score"><thead className="text-xs text-muted-foreground"><tr className="border-b border-border">{["Compte", "Instrument ou classe", "Valeur", "Problème", "Correction nécessaire"].map(h => <th key={h} className="px-2 py-2 font-medium">{h}</th>)}</tr></thead>
-            <tbody>{cov.anomalies.map(x => <tr key={x.id} className="border-b border-border/60 align-top"><td className="px-2 py-2">{x.accountName}</td><td className="px-2 py-2">{x.subject}</td><td className="px-2 py-2 font-mono">{eur(x.value)}</td><td className="px-2 py-2"><span className="font-medium text-warning">{x.label}</span> — {x.problem}</td><td className="px-2 py-2">{x.fix}</td></tr>)}</tbody></table></div>}
+          : <div className="overflow-x-auto"><table className="w-full min-w-[820px] text-left text-sm" aria-label="Anomalies du score"><thead className="text-xs text-muted-foreground"><tr className="border-b border-border">{["Compte", "Instrument ou classe", "Valeur", "Problème", "Correction nécessaire"].map((h, i) => <th key={h} className={`px-2 py-2 font-medium ${i === 2 ? "num" : ""}`}>{h}</th>)}</tr></thead>
+            <tbody>{cov.anomalies.map(x => <tr key={x.id} className="border-b border-border/60 align-top"><td className="px-2 py-2">{x.accountName}</td><td className="px-2 py-2">{x.subject}</td><td className="num px-2 py-2 font-mono">{eur(x.value)}</td><td className="px-2 py-2"><span className="font-medium text-warning">{x.label}</span> — {x.problem}</td><td className="px-2 py-2">{x.fix}</td></tr>)}</tbody></table></div>}
         <p className="text-xs text-muted-foreground">Aucun actif n’est retiré du patrimoine ni du score pour une configuration incomplète, et aucun objectif n’est créé automatiquement. Un compte ou une classe vide ne produit aucune anomalie.</p>
       </Fold>
       <Fold title="Détail complet des objectifs et des écarts">
@@ -174,10 +174,10 @@ export function WealthDashboard() {
 const gapLabel = { under: "En dessous de l’objectif", balanced: "Conforme à l’objectif", over: "Au-dessus de l’objectif" } as const;
 const gapIcon = (s: keyof typeof gapLabel) => s === "under" ? "▼" : s === "over" ? "▲" : "●";
 function Fold({ title, children }: { title: string; children: React.ReactNode }) {
-  return <details className="group rounded-lg border border-border bg-surface"><summary className="flex cursor-pointer items-center justify-between gap-2 px-4 py-3 font-medium"><span>{title}</span><span aria-hidden className="text-muted-foreground transition-transform group-open:rotate-90">›</span></summary><div className="space-y-4 border-t border-border p-4">{children}</div></details>;
+  return <details className="group rounded-lg border border-border bg-surface"><summary className="flex cursor-pointer items-center justify-between gap-2 px-4 py-3 font-medium"><span className="min-w-0">{title}</span><span aria-hidden className="shrink-0 text-muted-foreground transition-transform group-open:rotate-90">›</span></summary><div className="space-y-4 border-t border-border p-4 [&>section]:border-y-0 [&>section]:py-0">{children}</div></details>;
 }
 function Stat({ label, value, hint, extra }: { label: string; value: string; hint?: string; extra?: string | undefined }) { return <div className="rounded-lg border border-border bg-surface p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 font-mono text-xl">{value}</p>{hint && <p className="text-xs text-muted-foreground">{hint}</p>}{extra && <p className="mt-1 text-xs font-medium text-foreground">{extra}</p>}</div>; }
-function Mini({ label, v }: { label: string; v: string }) { return <div className="rounded-md border border-border p-3"><p className="text-xs text-muted-foreground">{label}</p><p>{v}</p></div>; }
+function Mini({ label, v }: { label: string; v: string }) { return <div className="rounded-md border border-border p-3"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 font-medium">{v}</p></div>; }
 
 const nm = (id: string, list: { id: string; name: string }[]) => list.find(x => x.id === id)?.name ?? id;
 
@@ -192,17 +192,17 @@ function CellTable({ split, wealth }: { split: CellSplit[]; wealth: Wealth }) {
   const data = split.filter(s => s.value > 0.005);
   if (!data.length) return null;
   return <div className="overflow-x-auto"><table className="w-full min-w-[480px] text-sm">
-    <thead className="text-left text-xs text-muted-foreground"><tr className="border-b border-border">{["Compte", "Classe", "Apport recommandé"].map(h => <th key={h} className="px-2 py-2 font-medium">{h}</th>)}</tr></thead>
-    <tbody>{data.map(s => <tr key={`${s.accountId}|${s.classId}`} className="border-b border-border/60"><td className="px-2 py-2">{nm(s.accountId, wealth.accounts)}</td><td className="px-2 py-2">{nm(s.classId, wealth.classes)}</td><td className="px-2 py-2 font-mono">{eur(s.value)}</td></tr>)}</tbody></table></div>;
+    <thead className="text-left text-xs text-muted-foreground"><tr className="border-b border-border">{["Compte", "Classe", "Apport recommandé"].map((h, i) => <th key={h} className={`px-2 py-2 font-medium ${i === 2 ? "num" : ""}`}>{h}</th>)}</tr></thead>
+    <tbody>{data.map(s => <tr key={`${s.accountId}|${s.classId}`} className="border-b border-border/60"><td className="px-2 py-2">{nm(s.accountId, wealth.accounts)}</td><td className="px-2 py-2">{nm(s.classId, wealth.classes)}</td><td className="num px-2 py-2 font-mono">{eur(s.value)}</td></tr>)}</tbody></table></div>;
 }
 
 function ClassSimTable({ before, after, split }: { before: ReturnType<typeof analyse>; after: ReturnType<typeof analyse>; split: Map<string, number> }) {
   return <div className="overflow-x-auto"><table className="w-full min-w-[640px] text-sm">
-    <thead className="text-left text-xs text-muted-foreground"><tr className="border-b border-border">{["Classe", "Apport", "Actuel", "Cible", "Après", "Écart après"].map(h => <th key={h} className="px-2 py-2 font-medium">{h}</th>)}</tr></thead>
+    <thead className="text-left text-xs text-muted-foreground"><tr className="border-b border-border">{["Classe", "Apport", "Actuel", "Cible", "Après", "Écart après"].map((h, i) => <th key={h} className={`px-2 py-2 font-medium ${i > 0 ? "num" : ""}`}>{h}</th>)}</tr></thead>
     <tbody>{after.classRows.map((r, i) => { const b = before.classRows[i]!; return <tr key={r.id} className="border-b border-border/60">
-      <td className="px-2 py-2">{r.name}</td><td className="px-2 py-2 font-mono">{eur(split.get(r.id) ?? 0)}</td>
-      <td className="px-2 py-2 font-mono">{fmtPct(b.actual)}</td><td className="px-2 py-2 font-mono">{fmtPct(r.target)}</td><td className="px-2 py-2 font-mono">{fmtPct(r.actual)}</td>
-      <td className={`px-2 py-2 font-mono ${sevClass[r.severity]}`}>{fmtPp(r.diffPp)}</td>
+      <td className="px-2 py-2">{r.name}</td><td className="num px-2 py-2 font-mono">{eur(split.get(r.id) ?? 0)}</td>
+      <td className="num px-2 py-2 font-mono">{fmtPct(b.actual)}</td><td className="num px-2 py-2 font-mono">{fmtPct(r.target)}</td><td className="num px-2 py-2 font-mono">{fmtPct(r.actual)}</td>
+      <td className={`num px-2 py-2 font-mono ${sevClass[r.severity]}`}>{fmtPp(r.diffPp)}</td>
     </tr>; })}</tbody></table></div>;
 }
 

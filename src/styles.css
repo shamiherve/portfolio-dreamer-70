@@ -134,6 +134,13 @@
   }
 }
 
+/* Figures in tables and legends: right-aligned, never wrapped, equal-width digits. */
+@utility num {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 meter {
   appearance: none;
   background: var(--surface-muted);

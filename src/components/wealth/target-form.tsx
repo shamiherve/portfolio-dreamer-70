@@ -56,7 +56,7 @@ export function WealthTargetForm({ wealth, accounts }: { wealth: Wealth; account
   const show = (x: { target: number; defined?: boolean | undefined } | undefined) => x === undefined ? "—" : x.defined === false ? "Objectif non défini" : fmt(x.target);
   const classField = (c: { id: string; name: string }, indent: boolean) => <label key={c.id} className={`flex items-center justify-between gap-2 ${indent ? "pl-4" : ""}`}>{c.name}{field(key.c(c.id), "non défini")}</label>;
   return <section className="space-y-3 border-t border-border pt-6" aria-label="Modifier les objectifs">
-    <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="font-semibold">Modifier les objectifs</h2>{!draft && <Button variant="outline" onClick={open}><Pencil />Modifier les objectifs</Button>}</div>
+    <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-semibold">Modifier les objectifs</h2>{!draft && <Button variant="outline" onClick={open}><Pencil />Modifier les objectifs</Button>}</div>
     {msg && <p role="status" className="text-sm">{msg}</p>}
     {draft && next && <div className="space-y-4 rounded-md border border-border p-4 text-sm">
       <p className="text-xs text-muted-foreground">Seuls les pourcentages changent. Rien n’est modifié avant votre confirmation ; les opérations et valorisations passées ne sont jamais recalculées rétroactivement. Un champ de compte ou de classe laissé vide signifie « Objectif non défini ». Les classes proposées pour chaque compte se règlent dans Gestion, onglet « Catégories et classes ». Les liquidités n’ont pas d’objectif : elles restent calculées automatiquement.</p>
@@ -106,7 +106,7 @@ export function EtfTargetForm({ portfolio, extras = [] }: { portfolio: Portfolio
     catch (e) { setErr(e instanceof Error ? e.message : "Enregistrement refusé."); }
   }
   return <section className="space-y-3" aria-label="Modifier les pondérations ETF">
-    <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="font-medium">Modifier les pondérations</h2>{!draft && <Button variant="outline" size="sm" onClick={() => { setDraft(Object.fromEntries(rows.map(r => [r.id, current.has(r.id) ? String(current.get(r.id)) : ""]))); setExpected(snapshot(localStorage)); setOk(false); setErr(""); setMsg(""); }}><Pencil />Modifier les pondérations</Button>}</div>
+    <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-semibold">Modifier les pondérations</h2>{!draft && <Button variant="outline" size="sm" onClick={() => { setDraft(Object.fromEntries(rows.map(r => [r.id, current.has(r.id) ? String(current.get(r.id)) : ""]))); setExpected(snapshot(localStorage)); setOk(false); setErr(""); setMsg(""); }}><Pencil />Modifier les pondérations</Button>}</div>
     {msg && <p role="status" className="text-sm">{msg}</p>}
     {draft && <div className="space-y-3 rounded-md border border-border p-4 text-sm">
       {portfolio.positions.map(p => <label key={p.id} className="flex items-center justify-between gap-2">{p.name}<input aria-label={p.name} inputMode="decimal" className={input} value={draft[p.id] ?? ""} onChange={e => { setDraft({ ...draft, [p.id]: e.target.value }); setOk(false); }} /></label>)}
