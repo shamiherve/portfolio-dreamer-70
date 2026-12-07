@@ -4,7 +4,7 @@ import { initialWealth, WEALTH_KEY, analyse, recommendations, simulateContributi
 import { applyMarket } from "./market-merge";
 import { readCompleteBackup, parseRestoration, restoreBackup } from "./backup-restoration";
 import { snapshot, DATA_KEYS, SAFETY_KEY, recoverLocalTransaction, JOURNAL_KEY } from "./local-transaction";
-import { emptyRegistry, REGISTRY_KEY, saveAccount, saveInstrument, appendValuation, latestValuation, effectiveValuations, registryTotal, registryHistory, validateRegistry, visibleAccounts, visibleInstruments, valuationFromQuote, type FinancialAccount, type FinancialInstrument, type Valuation } from "./financial-registry";
+import { valuationSourceLabel, valuationSchema, emptyRegistry, REGISTRY_KEY, saveAccount, saveInstrument, appendValuation, latestValuation, effectiveValuations, registryTotal, registryHistory, validateRegistry, visibleAccounts, visibleInstruments, valuationFromQuote, type FinancialAccount, type FinancialInstrument, type Valuation } from "./financial-registry";
 import { writeRegistry } from "./financial-storage";
 import { buildMoves, reconstruct } from "./performance";
 import { emptyLedger, LEDGER_KEY, eventSchema } from "./ledger";
@@ -87,6 +87,10 @@ describe("Dynamic financial management without altering frozen portfolio", () =>
     const i = { ...instrument, mode: "auto" as const, quantity: 2, isin: "FR0000120271" };
     const result = { id: i.id, error: null, quote: { price: 60, currency: "EUR", timestamp: now }, resolution: { status: "verified" as const, provider: "yahoo" as const, symbol: "TTE.PA", verified: { name: "TotalEnergies", isin: i.isin, ticker: "TTE", exchange: "Euronext Paris", currency: "EUR" }, corrections: [], candidates: [], issues: [] } };
     const v = valuationFromQuote(i, result, null, now, "q1"); expect(v.value).toBe(120); expect(v.externalFlow).toBeNull();
+    expect(v.quote?.provider).toBe("yahoo"); expect(v.quote?.fetchedAt).toBe(now); expect(valuationSourceLabel(v)).toBe("Cours automatique — Yahoo Finance");
+    const { provider: _p, fetchedAt: _f, ...legacyQuote } = v.quote!; void _p; void _f;
+    expect(valuationSourceLabel(valuationSchema.parse({ ...v, quote: legacyQuote }))).toBe("Automatique — fournisseur non enregistré");
+    expect(valuationSourceLabel({ origin: "manual", quote: null })).toBe("Valorisation manuelle");
     expect(() => valuationFromQuote(i, { ...result, quote: null }, null, now, "q2")).toThrow();
     expect(() => valuationFromQuote(i, { ...result, resolution: { ...result.resolution, verified: { ...result.resolution.verified, currency: "USD" } } }, null, now, "q2")).toThrow(/devise/);
   });

@@ -33,3 +33,4 @@
 - Enforce frozen allocation/ETF targets at ordinary write boundaries and show them read-only; full restoration retains its explicit validated scope. Use the shared financial summary for current positions plus documented cash and separate new-support valuations, never changing the allocation denominator.
 - Index comparison (src/lib/benchmarks.ts) is display-only: accumulating EUR ETF closes rebased to 100 against the existing windowed TWR of Global, each PEA/CTO series or a registry account (its valuation index), one independent reference per account; settings/cache in their own local key, never valued, backed up or fed into allocation.
 - Use wealth-snapshot for totals/history; preserve score inputs and PEA/CTO pricing.
+- Automatic registry valuations store the optional quote provider and retrieval time; older quote valuations without it are labelled as unrecorded, never back-filled, so the source shown is always the one actually used.

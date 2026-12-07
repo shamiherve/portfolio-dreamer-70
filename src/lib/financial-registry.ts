@@ -25,7 +25,9 @@ export const valuationSchema = z.object({
   id: z.string().min(1), instrumentId: z.string().min(1), accountId: z.string().min(1), date,
   value: z.number().finite().nonnegative(), comment: z.string().max(2000), at: z.string().datetime(), supersedes: z.string().nullable(),
   origin: z.enum(["manual", "quote"]), externalFlow: z.number().finite().nullable(),
-  quote: z.object({ price: z.number().positive(), currency, symbol: z.string(), exchange: z.string(), fxRate: z.number().positive(), fxDate: date }).strict().nullable(),
+  quote: z.object({ price: z.number().positive(), currency, symbol: z.string(), exchange: z.string(), fxRate: z.number().positive(), fxDate: date,
+    // Optional: absent on valuations saved before the provider was recorded; never back-filled.
+    provider: z.enum(["yahoo", "euronext"]).optional(), fetchedAt: z.string().datetime().optional() }).strict().nullable(),
 }).strict();
 /** Append-only trace of account/instrument changes made in Gestion (before/after copies). Optional for older backups. */
 export const registryJournalSchema = z.object({
@@ -224,6 +226,13 @@ export function registryHistory(r: FinancialRegistry, accountId: string) {
     return { date: d, value, performance: index === null ? null : (index - 1) * 100, flow };
   });
 }
+const PROVIDER_LABEL = { yahoo: "Yahoo Finance", euronext: "Euronext" } as const;
+/** Display label of a valuation source; an unrecorded provider is reported as such, never guessed. */
+export function valuationSourceLabel(v: Pick<Valuation, "origin" | "quote"> | null | undefined): string {
+  if (!v) return "Aucune valorisation";
+  if (v.origin !== "quote") return "Valorisation manuelle";
+  return v.quote?.provider ? `Cours automatique — ${PROVIDER_LABEL[v.quote.provider]}` : "Automatique — fournisseur non enregistré";
+}
 /** Validated automatic quote → dated total valuation of the newly entered quantity; no legacy state is reachable. */
 export function valuationFromQuote(i: FinancialInstrument, result: MarketResult, fx: FxSnapshot | null, now: string, id: string): Valuation {
   const q = result.quote, identity = result.resolution.verified;
@@ -233,9 +242,10 @@ export function valuationFromQuote(i: FinancialInstrument, result: MarketResult,
   if (problem) throw new Error(problem.reject ?? problem.review);
   const rate = q.currency === "EUR" ? 1 : fx?.rates[q.currency];
   if (!rate || rate <= 0) throw new Error("Taux BCE indisponible : dernier montant conservé.");
+  const provider = q.source?.provider ?? (result.resolution.provider === "yahoo" || result.resolution.provider === "euronext" ? result.resolution.provider : undefined);
   return valuationSchema.parse({ id, instrumentId: i.id, accountId: i.accountId, date: q.timestamp.slice(0, 10), value: Math.round(i.quantity * q.price / rate * 100) / 100,
     at: now, comment: "Cours vérifié", supersedes: null, origin: "quote", externalFlow: null,
-    quote: { price: q.price, currency: q.currency, symbol: result.resolution.symbol ?? "", exchange: identity.exchange, fxRate: 1 / rate, fxDate: fx?.date ?? q.timestamp.slice(0, 10) } });
+    quote: { price: q.price, currency: q.currency, symbol: result.resolution.symbol ?? "", exchange: identity.exchange, fxRate: 1 / rate, fxDate: fx?.date ?? q.timestamp.slice(0, 10), ...(provider ? { provider } : {}), fetchedAt: now } });
 }export const UNINVESTED_CLASS = "uninvested";
 /**
  * Real allocation view: adds, in memory, each active registry support of an account linked to an envelope
