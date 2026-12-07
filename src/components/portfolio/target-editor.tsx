@@ -4,6 +4,7 @@ import { Download, History } from "lucide-react";
 import { type Portfolio } from "@/lib/portfolio";
 import { pct, pp } from "@/lib/rebalance";
 import { EtfTargetForm } from "@/components/wealth/target-form";
+import { AccountEtfTargets } from "@/components/wealth/account-etf-targets";
 
 export function downloadJson(content: string, filename: string) {
   const url = URL.createObjectURL(new Blob([content], { type: "application/json" }));
@@ -16,9 +17,9 @@ export function TargetEditor({ portfolio }: { portfolio: Portfolio; commit: (p: 
   const active = portfolio.targets.find(t => t.id === portfolio.activeTargetId);
   const old = portfolio.targets.find(t => t.id === comparison);
   return <div className="space-y-8">
-    <header className="space-y-2"><h1 className="text-2xl font-semibold">Pondérations cibles ETF</h1><p className="text-sm text-muted-foreground">Pondérations protégées, propres aux ETF, modifiables uniquement avec confirmation et sauvegarde. Elles sont distinctes des objectifs globaux par compte et classe.</p></header>
+    <header className="space-y-2"><h1 className="text-2xl font-semibold">Pondérations cibles ETF</h1><p className="text-sm text-muted-foreground">Pondérations protégées, propres aux ETF, modifiables uniquement avec confirmation et sauvegarde. Elles sont distinctes des objectifs globaux par compte et classe, et indépendantes d’un compte à l’autre.</p></header>
     <section className="space-y-4 border-y border-border py-6">
-      <div className="flex flex-wrap justify-between gap-3"><h2 className="font-medium">Pondérations de référence</h2><Button variant="outline" size="sm" onClick={() => downloadJson(JSON.stringify({ date: active?.date ?? null, source: active?.source ?? null, weights: portfolio.positions.map(p => ({ isin: p.isin, weight: p.target })) }, null, 2), "ponderations.json")}><Download />Exporter les pondérations</Button></div>
+      <div className="flex flex-wrap justify-between gap-3"><h2 className="font-medium">PEA — pondérations de référence</h2><Button variant="outline" size="sm" onClick={() => downloadJson(JSON.stringify({ date: active?.date ?? null, source: active?.source ?? null, weights: portfolio.positions.map(p => ({ isin: p.isin, weight: p.target })) }, null, 2), "ponderations.json")}><Download />Exporter les pondérations</Button></div>
       <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="border-b border-border"><th className="py-3">ETF / ISIN</th><th className="text-right">Cible</th></tr></thead><tbody>{portfolio.positions.map(p => <tr key={p.id} className="border-b border-border"><td className="py-3">{p.name}<span className="block font-mono text-xs text-muted-foreground">{p.isin}</span></td><td className="text-right font-mono">{pct(p.target)}</td></tr>)}</tbody></table></div>
       <p className="text-sm">Total : {portfolio.positions.reduce((s, p) => s + p.target, 0).toFixed(2)} %</p>
     </section>
@@ -30,5 +31,6 @@ export function TargetEditor({ portfolio }: { portfolio: Portfolio; commit: (p: 
       {old && <div className="divide-y divide-border">{old.weights.map((w) => <div key={w.id} className="flex flex-wrap justify-between gap-3 py-3 text-sm"><span>{w.name}</span><span className="font-mono">{pct(w.weight)} → {pct(portfolio.positions.find((p) => p.id === w.id)?.target ?? 0)} <span className="text-muted-foreground">({pp((portfolio.positions.find((p) => p.id === w.id)?.target ?? 0) - w.weight)})</span></span></div>)}</div>}
       <ul className="divide-y divide-border">{[...portfolio.targets].reverse().map((t) => <li key={t.id} className="flex flex-wrap justify-between gap-3 py-4 text-sm"><span>{t.date} · {t.source}<span className="mt-1 block font-mono text-[10px] text-muted-foreground">Validation : {new Date(t.validatedAt).toLocaleString("fr-FR")}</span></span><span className="font-mono text-xs text-muted-foreground">{t.weights.map((w) => pct(w.weight)).join(" / ")}{t.id === portfolio.activeTargetId ? " · Active" : ""}</span></li>)}</ul></>}
     </section>
+    <AccountEtfTargets portfolio={portfolio} />
   </div>;
 }

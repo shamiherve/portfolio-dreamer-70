@@ -36,8 +36,23 @@ export const registryJournalSchema = z.object({
   before: z.record(z.string(), z.unknown()).nullable(), after: z.record(z.string(), z.unknown()).nullable(),
 }).strict();
 export type RegistryJournalEntry = z.infer<typeof registryJournalSchema>;
-export const registrySchema = z.object({ version: z.literal(1), accounts: z.array(financialAccountSchema), instruments: z.array(financialInstrumentSchema), valuations: z.array(valuationSchema), journal: z.array(registryJournalSchema).optional() }).strict().superRefine((r, ctx) => {
+/**
+ * ETF weights of one account, append-only: the latest entry of an account is its active set. An ETF absent from the set
+ * has no objective; an empty set means the account has no ETF objectives. The PEA keeps its own set in the ETF portfolio.
+ */
+export const etfTargetSchema = z.object({
+  id: z.string().min(1), accountId: z.string().min(1), at: z.string().datetime(),
+  weights: z.array(z.object({ instrumentId: z.string().min(1), weight: z.number().finite().min(0).max(100) }).strict()),
+}).strict();
+export type EtfTargetSet = z.infer<typeof etfTargetSchema>;
+export const registrySchema = z.object({ version: z.literal(1), accounts: z.array(financialAccountSchema), instruments: z.array(financialInstrumentSchema), valuations: z.array(valuationSchema), journal: z.array(registryJournalSchema).optional(), etfTargets: z.array(etfTargetSchema).optional() }).strict().superRefine((r, ctx) => {
   const issue = (message: string) => ctx.addIssue({ code: "custom", message });
+  if (new Set((r.etfTargets ?? []).map(t => t.id)).size !== (r.etfTargets ?? []).length) issue("Pondérations ETF : identifiants dupliqués.");
+  for (const t of r.etfTargets ?? []) {
+    if (new Set(t.weights.map(x => x.instrumentId)).size !== t.weights.length) issue("Pondérations ETF : instrument répété.");
+    if (t.weights.some(x => !r.instruments.some(i => i.id === x.instrumentId && i.accountId === t.accountId && !i.legacyRef))) issue("Pondérations ETF : instrument inconnu ou d’un autre compte.");
+    if (t.weights.length && Math.abs(t.weights.reduce((s, x) => s + x.weight, 0) - 100) >= 0.01) issue("Pondérations ETF : le total d’un compte doit être 100 %.");
+  }
   for (const items of [r.accounts, r.instruments, r.valuations]) if (new Set(items.map(x => x.id)).size !== items.length) issue("Identifiants dupliqués.");
   const activeValues = r.valuations.filter(v => !r.valuations.some(x => x.supersedes === v.id));
   if (new Set(activeValues.map(v => `${v.instrumentId}|${v.date}`)).size !== activeValues.length) issue("Plusieurs valorisations actives du même instrument à la même date.");
@@ -183,6 +198,7 @@ export function deletionBlockers(r: FinancialRegistry, kind: "account" | "instru
     if (i.legacyRef) return ["Position existante : elle ne peut pas être supprimée ici ; désactivez-la."];
     const vals = r.valuations.filter(v => v.instrumentId === id);
     if (vals.length) out.push(`${vals.length} valorisation(s) enregistrée(s), historique conservé.`);
+    if ((r.etfTargets ?? []).some(t => t.weights.some(x => x.instrumentId === id))) out.push("Pondération ETF enregistrée dans l’historique du compte.");
     const es = events.filter(e => e.instrumentId === id || (i.isin && e.accountId === i.accountId && e.isin === i.isin));
     if (es.length) out.push(`${fmt(es)}. Supprimez-les d’abord dans Historique si elles sont erronées.`);
   }

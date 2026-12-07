@@ -11,6 +11,7 @@ export function writeRegistry(storage: LocalStorageAccess, update: (r: Financial
   const at = new Date().toISOString();
   const next = validateRegistry({ ...updated, journal: [...(before.journal ?? []), ...registryChanges(before, updated, at)] }, safety.backup.portfolio, safety.backup.wealth, true);
   if ((before.journal ?? []).some((j, k) => JSON.stringify(next.journal?.[k]) !== JSON.stringify(j))) throw new Error("Le journal des modifications serait altéré : refusé.");
+  if ((before.etfTargets ?? []).some((t, k) => JSON.stringify(next.etfTargets?.[k]) !== JSON.stringify(t))) throw new Error("L’historique des pondérations ETF serait altéré : refusé.");
   const p = safety.backup.portfolio, w = safety.backup.wealth;
   assertNoNewIdentityIssues({ p, w, r: before }, { p, w, r: next });
   for (const i of next.instruments.filter(x => x.legacyRef)) {
