@@ -5,19 +5,19 @@ import { Button } from "@/components/ui/button";
 import { fetchHistory, type HistoryCheck } from "@/lib/history-prices.functions";
 import { DATA_KEYS } from "@/lib/local-transaction";
 import { notifyLocalData, subscribeLocalData } from "@/lib/local-data-events";
-import { readLedger, HISTORICAL_INSTRUMENTS } from "@/lib/ledger";
+import { readLedger } from "@/lib/ledger";
 import { readCompleteBackup } from "@/lib/backup-restoration";
 import { downloadJson } from "@/components/portfolio/target-editor";
 import { eur } from "@/lib/rebalance";
 import type { Portfolio } from "@/lib/portfolio";
 import type { Wealth } from "@/lib/wealth";
 import { periodGain, periodMwr, totalGain, signedEur, signedPct, tone } from "@/lib/performance-display";
-import { ISIN_PATTERN, knownListings } from "@/lib/instrument-mapping";
+import { resolveHistoryInstruments, unpricedRegistryTrades } from "@/lib/history-instruments";
 import { BENCHMARKS, BENCHMARK_CACHE_HOURS, BENCHMARK_KEY, compareToBenchmarks, registryWindow, type BenchmarkId } from "@/lib/benchmarks";
 import { useFinancialRegistry } from "@/lib/use-financial-registry";
 import { buildAccountHistory } from "@/lib/wealth-snapshot";
 import { avSeries, combineWithAv } from "@/lib/av-series";
-import { CONFIRMED_HISTORY_SYMBOLS, alignSplits, ledgerSplits, buildMoves, finalQuantities, dayBreakdown, PERIODS, reconstruct, SNAPSHOTS_KEY, snapshotsSchema, toEur, upsertSnapshot, windowPerformance, windowStart, type PeriodId, type PricePoint, type Snapshots } from "@/lib/performance";
+import { alignSplits, ledgerSplits, buildMoves, finalQuantities, dayBreakdown, PERIODS, reconstruct, SNAPSHOTS_KEY, snapshotsSchema, toEur, upsertSnapshot, windowPerformance, windowStart, type PeriodId, type PricePoint, type Snapshots } from "@/lib/performance";
 
 type Key = "global" | "pea" | "cto" | "av" | "all";
 // Display order and labels only; every series keeps its existing calculation.
@@ -51,7 +51,7 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
   const [bench, setBench] = useState<{ from: string; at: string; checks: HistoryCheck[] } | null>(null);
   const [target, setTarget] = useState<string>("global");
   const [byAccount, setByAccount] = useState<Record<string, BenchmarkId>>({});
-  const { registry } = useFinancialRegistry(); // read only: never written from this chart
+  const { registry, ready: registryReady } = useFinancialRegistry(); // read only: never written from this chart
   const [benchLoading, setBenchLoading] = useState(false);
   const [benchErr, setBenchErr] = useState<string | null>(null);
   useEffect(() => {
@@ -71,21 +71,9 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
   }, []);
 
   const { moves, issues } = useMemo(() => events ? buildMoves(events, portfolio) : { moves: [], issues: [] }, [events, portfolio]);
-  const instruments = useMemo(() => {
-    const seen = new Map<string, { key: string; isin: string; symbol: string | null; currency: string; name: string; account: string }>();
-    for (const m of moves) {
-      if (!m.isin || seen.has(m.isin)) continue;
-      const etf = portfolio.positions.find(p => p.isin === m.isin);
-      const h = wealth.holdings.find(x => x.isin === m.isin && x.accountId === m.account);
-      const hist = HISTORICAL_INSTRUMENTS.find(x => x.isin === m.isin);
-      const verifiedYahoo = h?.market && ["verified", "corrected"].includes(h.market.status) && h.market.provider === "yahoo" ? (h.market.userSymbol ?? h.market.symbol) : null;
-      // Never send a bare ISIN as a chart symbol; reuse the instrument mapping's Euronext Paris listing when one exists.
-      const yahoo = verifiedYahoo && !ISIN_PATTERN.test(verifiedYahoo) ? verifiedYahoo : null;
-      const mappedParis = knownListings(m.isin).find(c => c.exchange === "PAR")?.symbol ?? null;
-      seen.set(m.isin, { key: m.isin, isin: m.isin, symbol: CONFIRMED_HISTORY_SYMBOLS[m.isin] ?? (etf ? null : m.account === "pea" ? (mappedParis ?? yahoo) : (yahoo ?? mappedParis)), currency: etf || hist ? "EUR" : (h?.market?.verified?.currency ?? h?.currency ?? "EUR"), name: etf?.name ?? h?.name ?? hist?.name ?? m.isin, account: m.account });
-    }
-    return [...seen.values()];
-  }, [moves, portfolio.positions, wealth.holdings]);
+  // Listings come from ETF/older holdings as before, then from the registry sheet for any other instrument held on PEA/CTO.
+  const instruments = useMemo(() => resolveHistoryInstruments(moves, portfolio, wealth, registry), [moves, portfolio, wealth, registry]);
+  const registryIssues = useMemo(() => unpricedRegistryTrades(events ?? [], registry), [events, registry]);
 
   async function load() {
     const firstMove = moves[0];
@@ -96,7 +84,7 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
     finally { setLoading(false); }
   }
   const requestKey = JSON.stringify([moves[0]?.date, instruments.map(i => [i.key, i.symbol, i.currency])]);
-  useEffect(() => { if (events && moves.length) void load(); }, [requestKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (events && registryReady && moves.length) void load(); }, [requestKey, registryReady]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const splits = useMemo(() => ledgerSplits(moves), [moves]);
   const firstHeld = useMemo(() => { const q = new Map<string, number>(); const f = new Map<string, string>(); for (const m of moves) { if (!m.isin || !m.dq) continue; const k = `${m.account}|${m.isin}`; const v = (q.get(k) ?? 0) + m.dq; q.set(k, v); if (v > 1e-9 && !f.has(m.isin)) f.set(m.isin, m.date); } return f; }, [moves]);
@@ -208,11 +196,12 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
     const q = finalQuantities(moves); const out: string[] = [];
     for (const [k, v] of q) {
       const [acc, isin] = k.split("|") as [string, string];
-      const current = acc === "pea" ? portfolio.positions.find(p => p.isin === isin)?.quantity ?? wealth.holdings.find(h => h.isin === isin && h.accountId === acc)?.quantity : wealth.holdings.find(h => h.isin === isin && h.accountId === acc)?.quantity;
+      const saved = acc === "pea" ? portfolio.positions.find(p => p.isin === isin)?.quantity ?? wealth.holdings.find(h => h.isin === isin && h.accountId === acc)?.quantity : wealth.holdings.find(h => h.isin === isin && h.accountId === acc)?.quantity;
+      const current = saved ?? registry.instruments.find(i => !i.legacyRef && i.isin === isin && i.accountId === acc)?.quantity;
       if (current !== undefined && Math.abs(current - v) > 1e-6) out.push(`${names.get(isin) ?? isin} (${acc.toUpperCase()}) : ${v} reconstitué(s) contre ${current} enregistré(s).`);
     }
     return out;
-  }, [moves, portfolio.positions, wealth.holdings, names]);
+  }, [moves, portfolio.positions, wealth.holdings, registry.instruments, names]);
 
   const toggle = (k: Key) => { shownTouched.current = true; setShown(s => s.includes(k) ? (s.length > 1 ? s.filter(x => x !== k) : s) : [...s, k]); };
   const last = series?.global.at(-1);
@@ -285,11 +274,12 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
       <p className="text-xs text-muted-foreground">Méthode : valeur = quantités × clôtures converties en euros (taux BCE) + espèces nettes. Performance pondérée par le temps : versements et retraits neutralisés ; dividendes, frais et taxes inclus. Global calculé sur PEA + CTO cumulés, jamais par moyenne. Solde initial : débute au premier mouvement documenté ({fr(moves[0]?.date ?? null)}) ; avant cette date, aucune donnée.</p>
     </>}
 
-    {(missingNames.length > 0 || issues.length > 0 || priceIssues.length > 0 || qtyIssues.length > 0 || (data?.fxIssues.length ?? 0) > 0) && <div role="alert" className="space-y-1 rounded-md border border-warning/50 bg-warning/10 p-3 text-sm">
+    {(missingNames.length > 0 || issues.length > 0 || registryIssues.length > 0 || priceIssues.length > 0 || qtyIssues.length > 0 || (data?.fxIssues.length ?? 0) > 0) && <div role="alert" className="space-y-1 rounded-md border border-warning/50 bg-warning/10 p-3 text-sm">
       <p className="flex items-center gap-2 font-medium"><AlertTriangle className="size-4" />Données insuffisantes ou à vérifier</p>
       {missingNames.length > 0 && <p>{incomplete.length} jour(s) incomplet(s) sur la période, du {fr(incomplete[0]!.date)} au {fr(incomplete.at(-1)!.date)} — cours manquants : {missingNames.join(", ")}.</p>}
       {data?.fxIssues.map(i => <p key={i}>{i}</p>)}
       {issues.map(i => <p key={i}>{i}</p>)}
+      {registryIssues.map(i => <p key={i}>{i}</p>)}
       {priceIssues.map(i => <p key={i}>{i}</p>)}
       {qtyIssues.length > 0 && <p>Quantités reconstituées différentes des positions enregistrées (aucune correction appliquée) : {qtyIssues.join(" ; ")}</p>}
     </div>}
