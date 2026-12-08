@@ -16,6 +16,7 @@ import { resolveHistoryInstruments, unpricedRegistryTrades } from "@/lib/history
 import { BENCHMARKS, BENCHMARK_CACHE_HOURS, BENCHMARK_KEY, compareToBenchmarks, registryWindow, type BenchmarkId } from "@/lib/benchmarks";
 import { useFinancialRegistry } from "@/lib/use-financial-registry";
 import { buildAccountHistory } from "@/lib/wealth-snapshot";
+import type { AccountSplit } from "@/lib/account-split";
 import { avSeries, combineWithAv } from "@/lib/av-series";
 import { alignSplits, ledgerSplits, buildMoves, finalQuantities, dayBreakdown, PERIODS, reconstruct, SNAPSHOTS_KEY, snapshotsSchema, toEur, upsertSnapshot, windowPerformance, windowStart, type PeriodId, type PricePoint, type Snapshots } from "@/lib/performance";
 
@@ -34,7 +35,7 @@ const today = () => new Date().toISOString().slice(0, 10);
 const fr = (d: string | null) => d ? new Date(`${d}T00:00:00Z`).toLocaleDateString("fr-FR", { timeZone: "UTC" }) : "—";
 const pct = (n: number | null) => n === null ? "—" : `${n >= 0 ? "+" : ""}${(n * 100).toFixed(2)} %`;
 
-export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; wealth: Wealth }) {
+export function WealthEvolution({ portfolio, wealth, splits: accountSplits }: { portfolio: Portfolio; wealth: Wealth; splits?: Partial<Record<Key, AccountSplit | null>> }) {
   const [shown, setShown] = useState<Key[]>(["global"]);
   const shownTouched = useRef(false);
   const [mode, setMode] = useState<"value" | "perf">("value");
@@ -208,8 +209,10 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
   const lastFresh = series ? [...series.global].reverse().find(p => p.value !== null && p.carried.length === 0) : undefined;
   const summary = (k: Key) => {
     if (!ext || !perf) return null;
+    // PEA, CTO and PEA + CTO: current invested/cash amounts of the shared wealth snapshot, shown as is.
+    const snap = accountSplits?.[k] ?? null;
     const pts = k === "av" ? ext.av.filter(p => p.opened) : ext[k]; const i0 = pts.findIndex(p => p.date >= (start ?? ""));
-    return { value: pts.at(-1)?.value ?? null, perf: perf[k].at(-1) ?? null, startValue: i0 >= 0 ? pts[i0]!.value : null, gain: start ? periodGain(pts, start) : null, mwr: start ? periodMwr(pts, start) : null, total: totalGain(pts), split: k === "av" ? { invested: ext.av.at(-1)?.invested ?? null, cash: ext.av.at(-1)?.cash ?? null } : k === "all" ? { invested: ext.all.at(-1)?.value === null || ext.av.at(-1)?.invested === null ? null : ext.all.at(-1)!.value! - ext.all.at(-1)!.cash, cash: ext.all.at(-1)?.cash ?? null } : null };
+    return { value: pts.at(-1)?.value ?? null, perf: perf[k].at(-1) ?? null, startValue: i0 >= 0 ? pts[i0]!.value : null, gain: start ? periodGain(pts, start) : null, mwr: start ? periodMwr(pts, start) : null, total: totalGain(pts), split: k === "av" ? { invested: ext.av.at(-1)?.invested ?? null, cash: ext.av.at(-1)?.cash ?? null } : k === "all" ? { invested: ext.all.at(-1)?.value === null || ext.av.at(-1)?.invested === null ? null : ext.all.at(-1)!.value! - ext.all.at(-1)!.cash, cash: ext.all.at(-1)?.cash ?? null } : snap ? { invested: snap.investedComplete ? snap.invested : null, cash: snap.cash } : null, current: snap && snap.investedComplete && snap.cash !== null ? snap.total : null };
   };
 
   return <section className="space-y-4 rounded-lg border border-border bg-surface p-4" aria-labelledby="evolution-title">
@@ -236,6 +239,7 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
         <div className="flex flex-wrap items-baseline justify-between gap-2"><p className="text-xs text-muted-foreground">{s.label}</p>
           <p className="text-lg font-semibold tabular-nums">{x?.value === null || x?.value === undefined ? "Valorisation indisponible" : eur(x.value)}</p></div>
         {x?.split && <p className="text-xs text-muted-foreground">Investi : {x.split.invested === null ? "indisponible" : eur(x.split.invested)} · Liquidités non investies : {x.split.cash === null ? "indisponible" : eur(x.split.cash)}</p>}
+        {x && x.current !== null && x.value !== null && Math.abs(x.current - x.value) >= 0.02 && <p className="text-xs text-muted-foreground">Soit {eur(x.current)} aux cours actuels ; le montant ci-dessus est le dernier point de la courbe (cours de clôture).</p>}
         <Indicator label="Performance des placements" method="TWR" pct={x?.perf ?? null} amount={x?.gain ?? null} accent="border-l-primary" />
         <Indicator label="Rendement de mon argent" method="MWR (TRI)" pct={x?.mwr ?? null} amount={x?.gain ?? null} accent="border-l-info" />
         <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border pt-2"><span className="text-xs text-muted-foreground">Plus-value totale</span>

@@ -20,10 +20,13 @@ import { analyse, bestAccount, recommendations, simulateContribution, ETF_ACCOUN
 import { ALL_ACCOUNTS, minimalToTargets, optimizeAllAccounts, type CellSplit } from "@/lib/contribution";
 import { wholeUnitProposal, scoreLabel } from "@/lib/whole-unit";
 import { eur } from "@/lib/rebalance";
+import { accountsSplit, envelopeSplit, type AccountSplit } from "@/lib/account-split";
 import type { Position } from "@/lib/portfolio";
 import { AllocationTable, Donut, field, fmtPct, fmtPp, sevClass } from "./shared";
 
 const ts = (s: string | null | undefined) => s ? new Date(s).toLocaleString("fr-FR", { timeZone: "Europe/Paris" }) : "—";
+// Same wording as « Patrimoine total »; amounts come straight from the shared snapshot.
+const splitText = (x: AccountSplit | null) => x ? `Investi ${eur(x.invested)}${x.investedComplete ? "" : " connus"} · liquidités ${x.cash === null ? "indisponibles" : eur(x.cash)}` : null;
 const scoreText = (s: number | null) => s === null ? "—" : `${Math.round(s)} / 100`;
 
 export function WealthDashboard() {
@@ -80,10 +83,10 @@ export function WealthDashboard() {
           : <p role="alert" className="text-xs font-medium text-warning"><AlertTriangle className="mr-1 inline size-3.5" />Score partiellement fiable : {cov.count} anomalie{cov.count > 1 ? "s" : ""}, {eur(cov.anomalyValue)} sans objectif complet · périmètre couvert {eur(cov.covered)} sur {eur(cov.total)}{cov.coveredPct === null ? "" : ` (${fmtPct(cov.coveredPct)})`}.</p>}
         <p className="text-xs text-muted-foreground">Référence historique : {scoreText(frozen.score)} sur le périmètre initial de {eur(frozen.total)}.</p>
         <details className="mt-1 text-xs"><summary className="cursor-pointer font-medium">Comment ce score est-il calculé ?</summary><p className="mt-1 text-muted-foreground">Formule inchangée : pour les classes d’actifs puis pour les comptes, 100 − ½ Σ |écart à l’objectif| ; le score est la moyenne des deux. Il porte désormais sur tout le patrimoine ({eur(a.total)}) : tous les comptes et instruments, y compris ceux créés dans Gestion et les liquidités, qui comptent dans le total et dans leur compte sans classe ni objectif. Un actif sans objectif complet reste compté ; il est signalé dans « Fiabilité du score » et aucun objectif n’est inventé. La référence historique conserve son périmètre initial ({eur(frozen.total)}) ; elle n’est ni recalculée ni remplacée, et sert toujours aux recommandations et au simulateur d’apport.</p></details></div>
-      {a.accountRows.map(r => <Stat key={r.id} label={r.name} value={snapshot.total === null ? `${eur(r.value)} connus` : eur(r.value)} hint={`${fmtPct(r.actual)} actuel · ${r.noTarget ? "objectif non défini" : `objectif ${fmtPct(r.target)}`}`} />)}
+      {a.accountRows.map(r => <Stat key={r.id} label={r.name} value={snapshot.total === null ? `${eur(r.value)} connus` : eur(r.value)} split={splitText(envelopeSplit(snapshot, r.id))} hint={`${fmtPct(r.actual)} actuel · ${r.noTarget ? "objectif non défini" : `objectif ${fmtPct(r.target)}`}`} />)}
     </section>
 
-    <WealthEvolution portfolio={portfolio} wealth={wealth} />
+    <WealthEvolution portfolio={portfolio} wealth={wealth} splits={{ pea: accountsSplit(snapshot, ["pea"]), cto: accountsSplit(snapshot, ["cto"]), global: accountsSplit(snapshot, ["pea", "cto"]) }} />
 
     <section className="grid gap-4 lg:grid-cols-2">
       <div className="space-y-2"><h2 className="text-lg font-semibold">Allocation actuelle</h2>
@@ -176,7 +179,7 @@ const gapIcon = (s: keyof typeof gapLabel) => s === "under" ? "▼" : s === "ove
 function Fold({ title, children }: { title: string; children: React.ReactNode }) {
   return <details className="group rounded-lg border border-border bg-surface"><summary className="flex cursor-pointer items-center justify-between gap-2 px-4 py-3 font-medium"><span className="min-w-0">{title}</span><span aria-hidden className="shrink-0 text-muted-foreground transition-transform group-open:rotate-90">›</span></summary><div className="space-y-4 border-t border-border p-4 [&>section]:border-y-0 [&>section]:py-0">{children}</div></details>;
 }
-function Stat({ label, value, hint, extra }: { label: string; value: string; hint?: string; extra?: string | undefined }) { return <div className="rounded-lg border border-border bg-surface p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 font-mono text-xl">{value}</p>{hint && <p className="text-xs text-muted-foreground">{hint}</p>}{extra && <p className="mt-1 text-xs font-medium text-foreground">{extra}</p>}</div>; }
+function Stat({ label, value, split, hint, extra }: { label: string; value: string; split?: string | null; hint?: string; extra?: string | undefined }) { return <div className="rounded-lg border border-border bg-surface p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 font-mono text-xl">{value}</p>{split && <p className="text-xs text-muted-foreground">{split}</p>}{hint && <p className="text-xs text-muted-foreground">{hint}</p>}{extra && <p className="mt-1 text-xs font-medium text-foreground">{extra}</p>}</div>; }
 function Mini({ label, v }: { label: string; v: string }) { return <div className="rounded-md border border-border p-3"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 font-medium">{v}</p></div>; }
 
 const nm = (id: string, list: { id: string; name: string }[]) => list.find(x => x.id === id)?.name ?? id;
