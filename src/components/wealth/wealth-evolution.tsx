@@ -16,7 +16,7 @@ import { resolveHistoryInstruments, unpricedRegistryTrades } from "@/lib/history
 import { BENCHMARKS, BENCHMARK_CACHE_HOURS, BENCHMARK_KEY, compareToBenchmarks, registryWindow, type BenchmarkId } from "@/lib/benchmarks";
 import { useFinancialRegistry } from "@/lib/use-financial-registry";
 import { buildAccountHistory } from "@/lib/wealth-snapshot";
-import type { AccountSplit } from "@/lib/account-split";
+import { curveSplit } from "@/lib/curve-split";
 import { avSeries, combineWithAv } from "@/lib/av-series";
 import { alignSplits, ledgerSplits, buildMoves, finalQuantities, dayBreakdown, PERIODS, reconstruct, SNAPSHOTS_KEY, snapshotsSchema, toEur, upsertSnapshot, windowPerformance, windowStart, type PeriodId, type PricePoint, type Snapshots } from "@/lib/performance";
 
@@ -35,7 +35,7 @@ const today = () => new Date().toISOString().slice(0, 10);
 const fr = (d: string | null) => d ? new Date(`${d}T00:00:00Z`).toLocaleDateString("fr-FR", { timeZone: "UTC" }) : "—";
 const pct = (n: number | null) => n === null ? "—" : `${n >= 0 ? "+" : ""}${(n * 100).toFixed(2)} %`;
 
-export function WealthEvolution({ portfolio, wealth, splits: accountSplits }: { portfolio: Portfolio; wealth: Wealth; splits?: Partial<Record<Key, AccountSplit | null>> }) {
+export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; wealth: Wealth }) {
   const [shown, setShown] = useState<Key[]>(["global"]);
   const shownTouched = useRef(false);
   const [mode, setMode] = useState<"value" | "perf">("value");
@@ -209,10 +209,9 @@ export function WealthEvolution({ portfolio, wealth, splits: accountSplits }: { 
   const lastFresh = series ? [...series.global].reverse().find(p => p.value !== null && p.carried.length === 0) : undefined;
   const summary = (k: Key) => {
     if (!ext || !perf) return null;
-    // PEA, CTO and PEA + CTO: current invested/cash amounts of the shared wealth snapshot, shown as is.
-    const snap = accountSplits?.[k] ?? null;
+    // Total, invested and cash all come from the same last curve point; never completed with current prices.
     const pts = k === "av" ? ext.av.filter(p => p.opened) : ext[k]; const i0 = pts.findIndex(p => p.date >= (start ?? ""));
-    return { value: pts.at(-1)?.value ?? null, perf: perf[k].at(-1) ?? null, startValue: i0 >= 0 ? pts[i0]!.value : null, gain: start ? periodGain(pts, start) : null, mwr: start ? periodMwr(pts, start) : null, total: totalGain(pts), split: k === "av" ? { invested: ext.av.at(-1)?.invested ?? null, cash: ext.av.at(-1)?.cash ?? null } : k === "all" ? { invested: ext.all.at(-1)?.value === null || ext.av.at(-1)?.invested === null ? null : ext.all.at(-1)!.value! - ext.all.at(-1)!.cash, cash: ext.all.at(-1)?.cash ?? null } : snap ? { invested: snap.investedComplete ? snap.invested : null, cash: snap.cash } : null, current: snap && snap.investedComplete && snap.cash !== null ? snap.total : null };
+    return { value: pts.at(-1)?.value ?? null, perf: perf[k].at(-1) ?? null, startValue: i0 >= 0 ? pts[i0]!.value : null, gain: start ? periodGain(pts, start) : null, mwr: start ? periodMwr(pts, start) : null, total: totalGain(pts), split: curveSplit(pts.at(-1)) };
   };
 
   return <section className="space-y-4 rounded-lg border border-border bg-surface p-4" aria-labelledby="evolution-title">

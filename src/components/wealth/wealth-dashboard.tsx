@@ -20,7 +20,7 @@ import { analyse, bestAccount, recommendations, simulateContribution, ETF_ACCOUN
 import { ALL_ACCOUNTS, minimalToTargets, optimizeAllAccounts, type CellSplit } from "@/lib/contribution";
 import { wholeUnitProposal, scoreLabel } from "@/lib/whole-unit";
 import { eur } from "@/lib/rebalance";
-import { accountsSplit, envelopeSplit, type AccountSplit } from "@/lib/account-split";
+import { envelopeSplit, type AccountSplit } from "@/lib/account-split";
 import type { Position } from "@/lib/portfolio";
 import { AllocationTable, Donut, field, fmtPct, fmtPp, sevClass } from "./shared";
 
@@ -86,7 +86,7 @@ export function WealthDashboard() {
       {a.accountRows.map(r => <Stat key={r.id} label={r.name} value={snapshot.total === null ? `${eur(r.value)} connus` : eur(r.value)} split={splitText(envelopeSplit(snapshot, r.id))} hint={`${fmtPct(r.actual)} actuel · ${r.noTarget ? "objectif non défini" : `objectif ${fmtPct(r.target)}`}`} />)}
     </section>
 
-    <WealthEvolution portfolio={portfolio} wealth={wealth} splits={{ pea: accountsSplit(snapshot, ["pea"]), cto: accountsSplit(snapshot, ["cto"]), global: accountsSplit(snapshot, ["pea", "cto"]) }} />
+    <WealthEvolution portfolio={portfolio} wealth={wealth} />
 
     <section className="grid gap-4 lg:grid-cols-2">
       <div className="space-y-2"><h2 className="text-lg font-semibold">Allocation actuelle</h2>
