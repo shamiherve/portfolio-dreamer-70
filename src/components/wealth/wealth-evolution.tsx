@@ -239,7 +239,6 @@ export function WealthEvolution({ portfolio, wealth, splits: accountSplits }: { 
         <div className="flex flex-wrap items-baseline justify-between gap-2"><p className="text-xs text-muted-foreground">{s.label}</p>
           <p className="text-lg font-semibold tabular-nums">{x?.value === null || x?.value === undefined ? "Valorisation indisponible" : eur(x.value)}</p></div>
         {x?.split && <p className="text-xs text-muted-foreground">Investi : {x.split.invested === null ? "indisponible" : eur(x.split.invested)} · Liquidités non investies : {x.split.cash === null ? "indisponible" : eur(x.split.cash)}</p>}
-        {x && x.current !== null && x.value !== null && Math.abs(x.current - x.value) >= 0.02 && <p className="text-xs text-muted-foreground">Soit {eur(x.current)} aux cours actuels ; le montant ci-dessus est le dernier point de la courbe (cours de clôture).</p>}
         <Indicator label="Performance des placements" method="TWR" pct={x?.perf ?? null} amount={x?.gain ?? null} accent="border-l-primary" />
         <Indicator label="Rendement de mon argent" method="MWR (TRI)" pct={x?.mwr ?? null} amount={x?.gain ?? null} accent="border-l-info" />
         <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border pt-2"><span className="text-xs text-muted-foreground">Plus-value totale</span>
