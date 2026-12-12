@@ -9,6 +9,7 @@ import { field, fmtPct, fmtPp, sevClass } from "./shared";
 const score = (s: number | null) => s === null ? "—" : `${s.toFixed(1).replace(".", ",")} / 100`;
 const nm = (id: string, list: { id: string; name: string }[]) => list.find(x => x.id === id)?.name ?? id;
 type Executed = Omit<ReturnType<typeof simulatePlan>, "unallocated">;
+const capLevel = { cell: "objectif de la combinaison compte × classe", class: "objectif de la classe", account: "objectif du compte" } as const;
 
 function reasonText(c: PlanCell): string {
   const r: LeftoverReason = c.reason;
@@ -69,11 +70,13 @@ function Result({ plan, wealth, amountLabel }: { plan: Executed; wealth: Wealth;
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
       <Box label={amountLabel} v={eur(plan.amount)} />
       <Box label="Montant réellement investi" v={eur(plan.invested)} hint="Achats d’ETF exécutables" />
-      <Box label="Conservé en liquidités" v={eur(plan.kept)} hint="Titre à choisir par vous" />
+      <Box label="Conservé en liquidités" v={eur(plan.kept + plan.surplus)} hint={plan.surplus > 0.005 ? "Titre à choisir, ou objectif atteint" : "Titre à choisir par vous"} />
       <Box label="Reliquat de parts entières" v={eur(plan.remainder)} hint="Non plaçable en ETF" />
-      <Box label="Score avant → après exécution" v={`${score(plan.before.score)} → ${score(plan.after.score)}`} hint={`Valeur après achats : ${eur(plan.after.total)}`} />
+      <Box label="Score avant → après exécution" v={`${score(plan.before.score)} → ${score(plan.after.score)}`} hint={`Patrimoine après apport : ${eur(plan.after.total)}`} />
     </div>
-    <p className="text-sm">Écart avec la répartition théorique : si tout le montant était investi, le score serait de {score(plan.theoreticalAfter.score)}{gap !== null ? ` (${gap >= 0 ? "+" : "−"}${Math.abs(gap).toFixed(1).replace(".", ",")} point avec les achats exécutables)` : ""}. Le score après exécution ne compte que les achats ci-dessous : les montants conservés en liquidités et le reliquat n’y entrent pas.</p>
+    {plan.surplus > 0.005 && <div role="status" className="text-sm text-warning"><p>{eur(plan.surplus)} ne sont affectés à aucun achat : les objectifs de la destination choisie sont atteints. Ce montant reste en liquidités ; aucun objectif n’est dépassé pour utiliser l’apport.</p>
+      {plan.caps.length > 0 && <ul className="mt-1 list-disc pl-5 text-muted-foreground">{plan.caps.map(c => <li key={`${c.accountId}|${c.classId}`}>{nm(c.accountId, wealth.accounts)} × {nm(c.classId, wealth.classes)} : plafond de {eur(c.cap)} ({capLevel[c.level]}).</li>)}</ul>}</div>}
+    <p className="text-sm">Écart avec la répartition théorique : si tout le montant affecté était investi, le score serait de {score(plan.theoreticalAfter.score)}{gap !== null ? ` (${gap >= 0 ? "+" : "−"}${Math.abs(gap).toFixed(1).replace(".", ",")} point avec les achats exécutables)` : ""}. Les deux scores portent sur le même patrimoine après apport ({eur(plan.after.total)}) : les liquidités conservées et le reliquat en font partie et restent dans leur compte, sans être rattachés à une classe.</p>
     {plan.unmapped.length > 0 && <p className="text-sm text-warning">Hors cibles compte × classe : {plan.unmapped.map(u => `${u.name} (${eur(u.value)})`).join(", ")} — leur poids ne peut diminuer que par dilution.</p>}
     {!plan.exact && <p role="status" className="text-sm text-warning">Montant élevé : la recherche des parts entières est limitée aux combinaisons proches de la répartition théorique. Le résultat respecte toutes les règles mais n’est pas garanti comme le meilleur possible.</p>}
     {plan.cells.length > 0 && <div className="overflow-x-auto"><table className="w-full min-w-[860px] text-sm">
@@ -95,6 +98,9 @@ function Result({ plan, wealth, amountLabel }: { plan: Executed; wealth: Wealth;
         <td className="px-2 py-2">{r.name}</td><td className="num px-2 py-2 font-mono">{eur(byClass.get(r.id) ?? 0)}</td>
         <td className="num px-2 py-2 font-mono">{fmtPct(b.actual)}</td><td className="num px-2 py-2 font-mono">{fmtPct(r.target)}</td><td className="num px-2 py-2 font-mono">{fmtPct(r.actual)}</td>
         <td className={`num px-2 py-2 font-mono ${sevClass[r.severity]}`}>{fmtPp(r.diffPp)}</td>
-      </tr>; })}</tbody></table></div>
+      </tr>; })}
+        <tr className="border-b border-border/60 text-muted-foreground"><td className="px-2 py-2">Liquidités issues de l’apport</td><td className="num px-2 py-2 font-mono">{eur(plan.cash)}</td><td className="num px-2 py-2 font-mono">—</td><td className="num px-2 py-2 font-mono">—</td><td className="num px-2 py-2 font-mono">{fmtPct(plan.after.total > 0 ? plan.cash / plan.after.total * 100 : 0)}</td><td className="num px-2 py-2 font-mono">—</td></tr>
+      </tbody></table></div>
+    <p className="text-xs text-muted-foreground">Pourcentages « Après » : part du patrimoine après apport ({eur(plan.after.total)}), liquidités comprises.</p>
   </>;
 }

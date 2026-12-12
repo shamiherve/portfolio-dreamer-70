@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { initialPortfolio, type Portfolio } from "./portfolio";
 import { analyse, initialWealth, type Wealth } from "./wealth";
-import { emptyRegistry, registrySchema, type FinancialRegistry } from "./financial-registry";
+import { emptyRegistry, registrySchema, UNINVESTED_CLASS, type FinancialRegistry } from "./financial-registry";
 import { ALL_ACCOUNTS, optimizeAllAccounts } from "./contribution";
 import { ALL_CLASSES, classChoices, searchUnits, simulatePlan, targetPlan, type PlanContext, type PocketLine } from "./contribution-plan";
 import { generateCompleteBackup, parseRestoration } from "./backup-restoration";
@@ -61,38 +61,44 @@ describe("Simulateur d’apport — achats exécutables", () => {
 });
 
 describe("Simulateur d’apport — destination et score", () => {
-  it("compte et classe imposés : tout l’apport vise cette seule destination, le score ne compte que les achats", () => {
+  it("compte et classe imposés : seule cette destination est visée ; achats dans la classe, reste en liquidités du compte", () => {
     const c = ctx(), r = simulatePlan(c, 500, "pea", "etf");
     expect(r.cells).toHaveLength(1); expect(r.cells[0]).toMatchObject({ accountId: "pea", classId: "etf", theoretical: 500 });
     expect(r.invested).toBeCloseTo(490.94, 2); expect(r.leftover).toBeCloseTo(9.06, 2);
-    expect(r.after.total).toBeCloseTo(r.before.total + r.invested, 6);
+    // One base for both scores: wealth before + whole contribution, cash included.
+    expect(r.after.total).toBeCloseTo(r.before.total + 500, 6); expect(r.theoreticalAfter.total).toBeCloseTo(r.before.total + 500, 6);
     expect(r.after.score!).toBeLessThan(r.theoreticalAfter.score!);
     expect(r.after.score!).toBeGreaterThan(r.before.score!);
-    // Same score as the unchanged analysis fed with the executed amount only.
-    const check = analyse(c.portfolio, { ...c.wealth, holdings: [...c.wealth.holdings, { ...c.wealth.holdings[0]!, id: "x", accountId: "pea", classId: "etf", kind: "value", value: r.invested, quantity: 0, price: null, fxRate: 1, currency: "EUR" }] });
+    // Same formula: the unchanged analysis fed with the purchases in their class and the rest as cash of the account.
+    const h = (id: string, classId: string, value: number) => ({ ...c.wealth.holdings[0]!, id, accountId: "pea", classId, kind: "value" as const, value, quantity: 0, price: null, fxRate: 1, currency: "EUR" });
+    const check = analyse(c.portfolio, { ...c.wealth, holdings: [...c.wealth.holdings, h("x", "etf", r.invested), h("y", UNINVESTED_CLASS, 500 - r.invested)] });
     expect(r.after.score!).toBeCloseTo(check.score!, 9);
+    expect(r.after.classRows.reduce((t, x) => t + x.value, 0)).toBeCloseTo(r.before.total + r.invested, 6); // cash is in no class
+    expect(r.after.accountRows.find(x => x.id === "pea")!.value).toBeCloseTo(r.before.accountRows.find(x => x.id === "pea")!.value + 500, 6);
   });
-  it("classe sans objectif par titre : rien n’est investi, le montant reste en liquidités et le score ne bouge pas", () => {
-    const r = simulatePlan(ctx(), 500, "cto", "stocks");
+  it("classe sans objectif par titre : rien n’est investi, le montant plafonné reste en liquidités à choisir", () => {
+    const r = simulatePlan(ctx(), 20000, "cto", "stocks");
     expect(r.cells).toHaveLength(1); expect(r.cells[0]!.accountId).toBe("cto"); expect(r.cells[0]!.classId).toBe("stocks");
-    expect(r.invested).toBe(0); expect(r.leftover).toBe(500); expect(r.cells[0]!.reason).toBe("no-objective");
-    expect(r.after.score!).toBeCloseTo(r.before.score!, 9);
+    expect(r.invested).toBe(0); expect(r.cells[0]!.reason).toBe("no-objective"); expect(r.cells[0]!.kept).toBeGreaterThan(0);
+    expect(r.cells[0]!.kept + r.surplus).toBeCloseTo(20000, 6);
+    expect(r.after.classRows.find(x => x.id === "stocks")!.value).toBeCloseTo(r.before.classRows.find(x => x.id === "stocks")!.value, 9);
   });
-  it("compte seul et optimisation globale : la répartition théorique reste celle des moteurs existants", () => {
+  it("compte seul et optimisation globale : la répartition part des moteurs existants et n’est jamais augmentée au-delà des plafonds", () => {
     const c = ctx();
     const one = simulatePlan(c, 1000, "cto", ALL_CLASSES);
     expect(one.cells.every(x => x.accountId === "cto")).toBe(true);
-    expect(one.cells.reduce((s, x) => s + x.theoretical, 0)).toBeCloseTo(1000);
-    const all = simulatePlan(c, 1000, ALL_ACCOUNTS, ALL_CLASSES), ref = optimizeAllAccounts(c.portfolio, c.wealth, 1000);
-    expect(all.cells.map(x => [x.accountId, x.classId, x.theoretical])).toEqual(ref.split.filter(s => s.value > 0.005).map(s => [s.accountId, s.classId, s.value]));
-    expect(all.theoreticalAfter.score!).toBeCloseTo(ref.after.score!, 9);
+    expect(one.cells.reduce((s, x) => s + x.theoretical, 0) + one.surplus + one.unallocated).toBeCloseTo(1000);
+    const all = simulatePlan(c, 1000, ALL_ACCOUNTS, ALL_CLASSES);
+    expect(all.cells.reduce((s, x) => s + x.theoretical, 0) + all.surplus + all.unallocated).toBeCloseTo(1000);
     expect(all.invested + all.leftover).toBeCloseTo(1000);
+    // Without a destination the caps always leave room for the whole contribution.
+    expect(all.surplus).toBeLessThan(0.005);
   });
   it("une classe choisie sur tous les comptes ne sort jamais de cette classe", () => {
     const r = simulatePlan(ctx(), 800, ALL_ACCOUNTS, "stocks");
-    expect(r.cells.length).toBeGreaterThan(1);
+    expect(r.cells.length).toBeGreaterThan(0);
     expect(r.cells.every(x => x.classId === "stocks")).toBe(true);
-    expect(r.cells.reduce((s, x) => s + x.theoretical, 0)).toBeCloseTo(800);
+    expect(r.cells.reduce((s, x) => s + x.theoretical, 0) + r.surplus).toBeCloseTo(800);
   });
   it("la liste des classes vient de la configuration et du compte choisi", () => {
     const c = ctx();
@@ -108,10 +114,13 @@ describe("Simulateur d’apport — destination et score", () => {
     const val = (id: string, value: number) => ({ id: `v-${id}`, instrumentId: id, accountId: "cto", date: "2026-12-05", value, comment: "", at: "2026-12-05T10:00:00.000Z", supersedes: null, externalFlow: null, origin: "manual" as const, quote: null });
     const r: FinancialRegistry = registrySchema.parse({ version: 1, accounts: [], instruments: [tpl("a", "ETF A", 2), tpl("b", "ETF B", 1), tpl("c", "ETF sans objectif", 1)],
       valuations: [val("a", 60), val("b", 40), val("c", 10)], etfTargets: [{ id: "t1", accountId: "cto", at: "2026-12-02T10:00:00.000Z", weights: [{ instrumentId: "a", weight: 60 }, { instrumentId: "b", weight: 40 }] }] });
-    const out = simulatePlan(ctx(r), 300, "cto", "etf");
+    const out = simulatePlan(ctx(r), 20000, "cto", "etf");
     expect(out.cells[0]!.withoutObjective).toEqual(["ETF sans objectif"]);
-    expect(out.cells[0]!.purchases.map(p => [p.id, p.units])).toEqual([["a", 6], ["b", 3]]); // 30 € et 40 € la part, 60 / 40 %
-    expect(out.invested).toBe(300);
+    expect(out.cells[0]!.purchases.map(p => p.id)).toEqual(["a", "b"]); // 30 € et 40 € la part, 60 / 40 %
+    expect(out.cells[0]!.purchases.every(p => Number.isInteger(p.units) && p.units > 0)).toBe(true);
+    // Le compte est plafonné par son objectif : une partie seulement des 20 000 € est affectée, le reste est conservé.
+    expect(out.cells[0]!.theoretical).toBeLessThan(20000); expect(out.invested).toBeLessThanOrEqual(out.cells[0]!.theoretical);
+    expect(out.invested + out.remainder + out.surplus).toBeCloseTo(20000, 6);
   });
   it("atteindre mes cibles : montant de la destination choisie, exécution en parts entières, rien d’inventé", () => {
     const c = ctx(), before = analyse(c.portfolio, c.wealth);
@@ -145,12 +154,66 @@ describe("Simulateur d’apport — le choix des titres reste à l’utilisateur
         if (x.classId !== "etf") { expect(x.purchases).toEqual([]); expect(x.invested).toBe(0); expect(x.kept).toBeCloseTo(x.theoretical, 6); expect(x.remainder).toBe(0); }
         else expect(x.kept).toBe(0);
       }
-      expect(r.invested + r.kept + r.remainder + r.unallocated).toBeCloseTo(1000, 6);
-      // Score: executed purchases only — cash kept or left over never moves it.
-      const bought = r.cells.filter(x => x.invested > 0).map(x => ({ accountId: x.accountId, classId: x.classId, value: x.invested }));
-      const expected = analyse(c.portfolio, { ...c.wealth, holdings: [...c.wealth.holdings, ...bought.map((b, i) => ({ ...c.wealth.holdings[0]!, id: `t${i}`, accountId: b.accountId, classId: b.classId, kind: "value" as const, quantity: 0, price: null, value: b.value }))] });
+      expect(r.invested + r.kept + r.remainder + r.surplus + r.unallocated).toBeCloseTo(1000, 6);
+      // Score: purchases in their class; cash kept, left over or capped stays in its account and in the total, in no class.
+      const own = account === ALL_ACCOUNTS ? "" : account;
+      const sim = (id: string, accountId: string, classId: string, value: number) => ({ ...c.wealth.holdings[0]!, id, accountId, classId, kind: "value" as const, quantity: 0, price: null, value });
+      const extra = [...r.cells.flatMap((x, i) => [sim(`b${i}`, x.accountId, x.classId, x.invested), sim(`c${i}`, x.accountId, UNINVESTED_CLASS, x.leftover)]), sim("s", own, UNINVESTED_CLASS, r.surplus + r.unallocated)].filter(x => x.value > 1e-9);
+      const expected = analyse(c.portfolio, { ...c.wealth, holdings: [...c.wealth.holdings, ...extra] });
       expect(r.after.score).toBeCloseTo(expected.score!, 9);
-      if (r.invested === 0) expect(r.after.score).toBeCloseTo(r.before.score!, 9);
+      expect(r.after.total).toBeCloseTo(r.before.total + 1000, 6);
+    }
+  });
+});
+
+describe("Simulateur d’apport — plafonds et base patrimoniale", () => {
+  const cases = [[ALL_ACCOUNTS, ALL_CLASSES], ["pea", "etf"], ["pea", ALL_CLASSES], ["cto", ALL_CLASSES], ["av", ALL_CLASSES], ["cto", "stocks"], [ALL_ACCOUNTS, "stocks"], [ALL_ACCOUNTS, "etf"]] as const;
+  it("aucun objectif de combinaison, de classe ou de compte n’est dépassé par de nouveaux achats, quel que soit l’apport", () => {
+    for (const amount of [500, 1000, 10000, 100000]) for (const [account, cls] of cases) {
+      const c = ctx(), r = simulatePlan(c, amount, account, cls), final = r.before.total + amount, tag = `${amount} ${account} ${cls}`;
+      const got = (key: "accountId" | "classId", id: string) => r.cells.filter(x => x[key] === id).reduce((s, x) => s + x.theoretical, 0);
+      for (const x of r.cells) {
+        const m = c.wealth.mapping.find(y => y.accountId === x.accountId && y.classId === x.classId)!;
+        const held = r.before.lines.filter(l => l.accountId === x.accountId && l.classId === x.classId).reduce((s, l) => s + l.value, 0);
+        expect(held + x.theoretical, tag).toBeLessThanOrEqual(m.target / 100 * final + 1e-6);
+        const k = r.before.classRows.find(y => y.id === x.classId)!, a = r.before.accountRows.find(y => y.id === x.accountId)!;
+        expect(k.value + got("classId", x.classId), tag).toBeLessThanOrEqual(k.target / 100 * final + 1e-6);
+        expect(a.value + got("accountId", x.accountId), tag).toBeLessThanOrEqual(a.target / 100 * final + 1e-6);
+        expect(x.invested, tag).toBeLessThanOrEqual(x.theoretical + 1e-9);
+      }
+      // Apport = achats + liquidités conservées (titre à choisir ou objectif atteint) + reliquat + non réparti.
+      expect(r.invested + r.kept + r.surplus + r.remainder + r.unallocated, tag).toBeCloseTo(amount, 6);
+      // Une seule base : patrimoine avant + apport entier, pour le théorique comme pour l’exécutable.
+      expect(r.after.total, tag).toBeCloseTo(final, 6); expect(r.theoreticalAfter.total, tag).toBeCloseTo(final, 6);
+      expect(r.after.score!, tag).toBeLessThanOrEqual(r.theoreticalAfter.score! + 1e-9);
+    }
+  });
+  it("un objectif déjà atteint a un plafond nul : rien n’est acheté ni redistribué, le surplus reste en liquidités", () => {
+    const c = ctx(), before = analyse(c.portfolio, c.wealth);
+    const over = before.accountRows.find(x => x.diffPp > 0)!; // un compte déjà au-dessus de son objectif
+    const r = simulatePlan(c, 500, over.id, ALL_CLASSES);
+    expect(r.cells).toEqual([]); expect(r.invested).toBe(0); expect(r.surplus).toBeCloseTo(500, 6);
+    expect(r.caps.length).toBeGreaterThan(0); expect(r.caps.every(x => x.cap === 0)).toBe(true);
+    expect(r.after.classRows.map(x => x.value)).toEqual(before.classRows.map(x => x.value));
+  });
+  it("100 000 € imposés sur PEA + ETF : les ETF s’arrêtent à leur objectif, le reste est conservé", () => {
+    const r = simulatePlan(ctx(), 100000, "pea", "etf");
+    expect(r.surplus).toBeGreaterThan(20000);
+    expect(r.theoreticalAfter.classRows.find(x => x.id === "etf")!.actual).toBeLessThanOrEqual(70 + 1e-6);
+    expect(r.after.classRows.find(x => x.id === "etf")!.actual).toBeLessThanOrEqual(70);
+  });
+  it("tous les comptes, 100 000 € : la répartition théorique atteint chaque objectif et les pourcentages portent sur le patrimoine complet", () => {
+    const r = simulatePlan(ctx(), 100000, ALL_ACCOUNTS, ALL_CLASSES);
+    expect(r.theoreticalAfter.score!).toBeCloseTo(100, 6);
+    expect(r.after.classRows.find(x => x.id === "etf")!.actual).toBeLessThanOrEqual(70);
+    for (const a of r.after.accountRows) expect(a.actual).toBeCloseTo(a.target, 1); // liquidités comptées dans leur compte
+  });
+  it("résultat reproductible et référence historique du score inchangée", () => {
+    const c = ctx(), ref = analyse(c.portfolio, c.wealth);
+    for (const [account, cls] of cases) {
+      const a = simulatePlan(c, 10000, account, cls), b = simulatePlan(c, 10000, account, cls);
+      expect(JSON.stringify(b.cells)).toBe(JSON.stringify(a.cells)); expect(b.after.score).toBe(a.after.score);
+      expect(a.before.total).toBe(ref.total); expect(a.before.score).toBe(ref.score);
     }
   });
 });
