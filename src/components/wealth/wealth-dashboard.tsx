@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Link } from "@tanstack/react-router";
 import { RefreshCw, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -10,19 +10,18 @@ import { QuoteStatusPanel } from "./quote-status";
 import { WealthEvolution } from "./wealth-evolution";
 import { AdditionalFinancial } from "./additional-financial";
 import { FinancialHistory } from "./financial-history";
+import { ContributionSimulator } from "./contribution-simulator";
 import { UNINVESTED_CLASS } from "@/lib/financial-registry";
 import { buildWealthSnapshot } from "@/lib/wealth-snapshot";
 import { peaPositions } from "@/lib/pea-pocket";
 import { useFinancialRegistry } from "@/lib/use-financial-registry";
 import { useLocalRecord } from "@/lib/use-local-record";
 import { LEDGER_KEY, emptyLedger, ledgerSchema } from "@/lib/ledger";
-import { analyse, bestAccount, recommendations, simulateContribution, ETF_ACCOUNT, ETF_CLASS, type Wealth } from "@/lib/wealth";
-import { ALL_ACCOUNTS, minimalToTargets, optimizeAllAccounts, type CellSplit } from "@/lib/contribution";
-import { wholeUnitProposal, scoreLabel } from "@/lib/whole-unit";
+import { recommendations } from "@/lib/wealth";
+import { scoreLabel } from "@/lib/whole-unit";
 import { eur } from "@/lib/rebalance";
 import { envelopeSplit, type AccountSplit } from "@/lib/account-split";
-import type { Position } from "@/lib/portfolio";
-import { AllocationTable, Donut, field, fmtPct, fmtPp, sevClass } from "./shared";
+import { AllocationTable, Donut, fmtPct, fmtPp, sevClass } from "./shared";
 
 const ts = (s: string | null | undefined) => s ? new Date(s).toLocaleString("fr-FR", { timeZone: "Europe/Paris" }) : "—";
 // Same wording as « Patrimoine total »; amounts come straight from the shared snapshot.
@@ -44,17 +43,7 @@ export function WealthDashboard() {
   const frozen = snapshot.scoreAnalysis;
   // PEA pocket handed to the unchanged whole-unit engine: reference ETF plus weighted PEA ETF from Gestion.
   const pea = useMemo(() => peaPositions(portfolio, fin.registry, ledger.value.events, new Date().toISOString().slice(0, 10)), [portfolio, fin.registry, ledger.value.events]);
-  const [mode, setMode] = useState<"amount" | "target">("amount");
-  const [amount, setAmount] = useState("1000");
-  const [account, setAccount] = useState(ETF_ACCOUNT);
-  const amt = Math.max(0, Number(amount.replace(",", ".")) || 0);
-  const single = mode === "amount" && account !== ALL_ACCOUNTS;
-  const sim = useMemo(() => single ? simulateContribution(portfolio, realWealth, amt, account) : null, [single, portfolio, realWealth, amt, account]);
-  const allSim = useMemo(() => mode === "amount" && account === ALL_ACCOUNTS ? optimizeAllAccounts(portfolio, realWealth, amt) : null, [mode, account, portfolio, realWealth, amt]);
-  const targetPlan = useMemo(() => mode === "target" ? minimalToTargets(portfolio, realWealth, pea) : null, [mode, portfolio, realWealth, pea]);
-  const best = useMemo(() => single ? bestAccount(portfolio, realWealth, amt) : null, [single, portfolio, realWealth, amt]);
-  const etfPart = single ? (sim?.split.find(s => s.classId === ETF_CLASS)?.value ?? 0) : (allSim?.byClass.find(c => c.id === ETF_CLASS)?.value ?? 0);
-  const etfPlan = useMemo(() => { try { return mode === "amount" && amt > 0 && etfPart > 0 ? wholeUnitProposal(pea, etfPart, "budget") : null; } catch { return null; } }, [mode, amt, pea, etfPart]);
+  const planContext = useMemo(() => ({ portfolio, wealth: realWealth, registry: fin.registry, events: ledger.value.events, date: new Date().toISOString().slice(0, 10), pea }), [portfolio, realWealth, fin.registry, ledger.value.events, pea]);
   if (!hydrated || !wh || !fin.ready || !ledger.ready) return <p className="p-8">Chargement des données locales…</p>;
   const name = (id: string, list: { id: string; name: string }[]) => list.find(x => x.id === id)?.name ?? id;
   const causes = [...frozen.classRows, ...frozen.accountRows].filter(r => r.status !== "balanced").sort((x, y) => Math.abs(y.diffPp) - Math.abs(x.diffPp)).slice(0, 3);
@@ -133,32 +122,7 @@ export function WealthDashboard() {
         <p className="text-xs text-muted-foreground">Informations uniquement : aucune vente n’est jamais recommandée et aucun ordre n’est passé.</p>
       </Fold>
       <Fold title="Simulateur d’apport">
-      <div className="grid gap-3 sm:grid-cols-3">
-        <label className="space-y-1 text-xs text-muted-foreground">Mode<select aria-label="Mode de simulation" className={field} value={mode} onChange={e => setMode(e.target.value as "amount" | "target")}><option value="amount">Simuler un apport</option><option value="target">Atteindre mes cibles</option></select></label>
-        {mode === "amount" && <label className="space-y-1 text-xs text-muted-foreground">Montant (€)<input aria-label="Montant de l’apport" className={field} inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} /></label>}
-        {mode === "amount" && <label className="space-y-1 text-xs text-muted-foreground">Compte<select aria-label="Compte de l’apport" className={field} value={account} onChange={e => setAccount(e.target.value)}><option value={ALL_ACCOUNTS}>Tous les comptes — Optimisation globale</option>{wealth.accounts.map(x => <option key={x.id} value={x.id}>{x.name}</option>)}</select></label>}
-        {mode === "amount" && single && <div className="text-sm"><p className="text-xs text-muted-foreground">Destination la plus utile</p><p className="py-2 font-medium">{best && amt > 0 ? `${name(best.id, wealth.accounts)} (score ${Math.round(best.score)})` : "—"}</p></div>}
-      </div>
-
-      {mode === "amount" && amt > 0 && sim && <>
-        <p className="text-sm">Score global : {scoreText(sim.before.score)} → <strong>{scoreText(sim.after.score)}</strong>. Valeur après apport : {eur(sim.after.total)}.</p>
-        {sim.unallocated > 0 && <p className="text-sm text-warning">Ce compte n’a aucune classe cible : l’apport ne peut pas être réparti.</p>}
-        <ClassSimTable before={sim.before} after={sim.after} split={new Map(sim.split.map(s => [s.classId, s.value]))} />
-        {etfPlan && etfPlan.valid && <EtfPlanBlock positions={pea} plan={etfPlan} part={etfPart} />}
-      </>}
-
-      {mode === "amount" && amt > 0 && allSim && <>
-        <p className="text-sm">Score global : {scoreText(allSim.before.score)} → <strong>{scoreText(allSim.after.score)}</strong>. Valeur après apport : {eur(allSim.after.total)}.</p>
-        {allSim.unallocated > 0 && <p className="text-sm text-warning">Aucune combinaison compte × classe cible : l’apport ne peut pas être réparti.</p>}
-        {allSim.unmapped.length > 0 && <p className="text-sm text-warning">Hors cibles compte × classe : {allSim.unmapped.map(u => `${u.name} (${eur(u.value)})`).join(", ")} — leur poids ne peut diminuer que par dilution.</p>}
-        <SplitSummary byAccount={allSim.byAccount} byClass={allSim.byClass} wealth={wealth} />
-        <CellTable split={allSim.split} wealth={wealth} />
-        <ClassSimTable before={allSim.before} after={allSim.after} split={new Map(allSim.byClass.map(c => [c.id, c.value]))} />
-        {etfPlan && etfPlan.valid && <EtfPlanBlock positions={pea} plan={etfPlan} part={etfPart} />}
-      </>}
-
-      {mode === "target" && targetPlan && <TargetPlanView plan={targetPlan} wealth={wealth} positions={pea} />}
-      <p className="text-xs text-muted-foreground">Simulation uniquement, achats seulement : aucune transaction n’est exécutée ni enregistrée.</p>
+        <ContributionSimulator context={planContext} wealth={wealth} />
       </Fold>
       <Fold title="Détail des comptes, supports et liquidités"><AdditionalFinancial wealth={wealth} showHistory={false} /></Fold>
       <Fold title="Évolution des comptes ajoutés"><FinancialHistory registry={fin.registry} wealth={wealth} events={ledger.value.events} /></Fold>
@@ -182,55 +146,3 @@ function Fold({ title, children }: { title: string; children: React.ReactNode })
 function Stat({ label, value, split, hint, extra }: { label: string; value: string; split?: string | null; hint?: string; extra?: string | undefined }) { return <div className="rounded-lg border border-border bg-surface p-4"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 font-mono text-xl">{value}</p>{split && <p className="text-xs text-muted-foreground">{split}</p>}{hint && <p className="text-xs text-muted-foreground">{hint}</p>}{extra && <p className="mt-1 text-xs font-medium text-foreground">{extra}</p>}</div>; }
 function Mini({ label, v }: { label: string; v: string }) { return <div className="rounded-md border border-border p-3"><p className="text-xs text-muted-foreground">{label}</p><p className="mt-1 font-medium">{v}</p></div>; }
 
-const nm = (id: string, list: { id: string; name: string }[]) => list.find(x => x.id === id)?.name ?? id;
-
-function SplitSummary({ byAccount, byClass, wealth }: { byAccount: { id: string; value: number }[]; byClass: { id: string; value: number }[]; wealth: Wealth }) {
-  return <div className="grid gap-3 text-sm sm:grid-cols-2">
-    <div><p className="font-medium">Répartition recommandée par compte</p><ul className="list-disc pl-5">{byAccount.map(a => <li key={a.id}>{nm(a.id, wealth.accounts)} : <span className="font-mono">{eur(a.value)}</span></li>)}</ul></div>
-    <div><p className="font-medium">Répartition recommandée par classe</p><ul className="list-disc pl-5">{byClass.map(c => <li key={c.id}>{nm(c.id, wealth.classes)} : <span className="font-mono">{eur(c.value)}</span></li>)}</ul></div>
-  </div>;
-}
-
-function CellTable({ split, wealth }: { split: CellSplit[]; wealth: Wealth }) {
-  const data = split.filter(s => s.value > 0.005);
-  if (!data.length) return null;
-  return <div className="overflow-x-auto"><table className="w-full min-w-[480px] text-sm">
-    <thead className="text-left text-xs text-muted-foreground"><tr className="border-b border-border">{["Compte", "Classe", "Apport recommandé"].map((h, i) => <th key={h} className={`px-2 py-2 font-medium ${i === 2 ? "num" : ""}`}>{h}</th>)}</tr></thead>
-    <tbody>{data.map(s => <tr key={`${s.accountId}|${s.classId}`} className="border-b border-border/60"><td className="px-2 py-2">{nm(s.accountId, wealth.accounts)}</td><td className="px-2 py-2">{nm(s.classId, wealth.classes)}</td><td className="num px-2 py-2 font-mono">{eur(s.value)}</td></tr>)}</tbody></table></div>;
-}
-
-function ClassSimTable({ before, after, split }: { before: ReturnType<typeof analyse>; after: ReturnType<typeof analyse>; split: Map<string, number> }) {
-  return <div className="overflow-x-auto"><table className="w-full min-w-[640px] text-sm">
-    <thead className="text-left text-xs text-muted-foreground"><tr className="border-b border-border">{["Classe", "Apport", "Actuel", "Cible", "Après", "Écart après"].map((h, i) => <th key={h} className={`px-2 py-2 font-medium ${i > 0 ? "num" : ""}`}>{h}</th>)}</tr></thead>
-    <tbody>{after.classRows.map((r, i) => { const b = before.classRows[i]!; return <tr key={r.id} className="border-b border-border/60">
-      <td className="px-2 py-2">{r.name}</td><td className="num px-2 py-2 font-mono">{eur(split.get(r.id) ?? 0)}</td>
-      <td className="num px-2 py-2 font-mono">{fmtPct(b.actual)}</td><td className="num px-2 py-2 font-mono">{fmtPct(r.target)}</td><td className="num px-2 py-2 font-mono">{fmtPct(r.actual)}</td>
-      <td className={`num px-2 py-2 font-mono ${sevClass[r.severity]}`}>{fmtPp(r.diffPp)}</td>
-    </tr>; })}</tbody></table></div>;
-}
-
-function EtfPlanBlock({ positions, plan, part }: { positions: Position[]; plan: NonNullable<ReturnType<typeof wholeUnitProposal>>; part: number }) {
-  return <div className="text-sm"><p className="font-medium">Part ETF ({eur(part)}) en parts entières :</p>
-    <ul className="list-disc pl-5">{positions.map((p, i) => (plan.units[i] ?? 0) > 0 && <li key={p.id}>{plan.units[i]} × {p.name} (≈ {eur((plan.units[i] ?? 0) * (p.price ?? 0))})</li>)}</ul>
-    <p className="text-muted-foreground">Dépensé {eur(plan.spent)} · reste {eur(Math.max(0, part - plan.spent))}. <Link to="/" className="underline">Ajuster dans le Portefeuille ETF</Link></p></div>;
-}
-
-function TargetPlanView({ plan, wealth, positions }: { plan: NonNullable<ReturnType<typeof minimalToTargets>>; wealth: Wealth; positions: Position[] }) {
-  if (!plan.possible) return <div className="space-y-2 text-sm">
-    <p className="text-warning">Les cibles exactes ne sont pas atteignables par une stratégie sans vente{plan.unmapped.length > 0 ? ` : ${plan.unmapped.map(u => `${u.name} (${eur(u.value)})`).join(", ")} se trouvent hors des combinaisons compte × classe cibles` : ""}.</p>
-    <p className="text-muted-foreground">Aucun montant minimal fiable ne peut être calculé. Utilisez « Simuler un apport » pour approcher le meilleur équilibre possible.</p>
-  </div>;
-  const shown = plan.investable ?? plan;
-  return <>
-    <div className="grid gap-3 sm:grid-cols-2">
-      <Mini label="Minimum théorique (sans contrainte de parts)" v={eur(plan.theoretical)} />
-      <Mini label="Minimum réellement investissable" v={plan.investable ? `${eur(plan.investable.amount)}${plan.investable.leftover > 0.01 ? ` · reliquat ${eur(plan.investable.leftover)}` : ""}` : "Non calculable : cours ETF manquants"} />
-    </div>
-    <p className="text-xs text-muted-foreground">Le minimum théorique est un calcul mathématique sans contrainte de parts entières : il n’est pas nécessairement réalisable en pratique.</p>
-    <p className="text-sm">Score global : {scoreText(plan.before.score)} → <strong>{scoreText(shown.after.score)}</strong>. Valeur après investissement : {eur(shown.after.total)}.</p>
-    <SplitSummary byAccount={shown.byAccount} byClass={shown.byClass} wealth={wealth} />
-    <CellTable split={shown.split} wealth={wealth} />
-    {plan.etfPlan && <EtfPlanBlock positions={positions} plan={plan.etfPlan} part={plan.byClass.find(c => c.id === ETF_CLASS)?.value ?? 0} />}
-    <ClassSimTable before={plan.before} after={shown.after} split={new Map(shown.byClass.map(c => [c.id, c.value]))} />
-  </>;
-}

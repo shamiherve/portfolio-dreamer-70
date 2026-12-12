@@ -8,7 +8,8 @@ import { ETF_ACCOUNT } from "./wealth";
  * buy-only, whole-unit engine simply receives this longer list; without extra weights it receives the same four.
  */
 export const peaExtraEtfs = (r: FinancialRegistry): FinancialInstrument[] => r.instruments.filter(i => !i.legacyRef && i.type === "etf" && i.accountId === ETF_ACCOUNT);
-const unit = (r: FinancialRegistry, i: FinancialInstrument, events: readonly FlowEvent[], date: string): { price: number | null; priceDate: string | null } => {
+/** Unit price of a support created in Gestion: its quote, else recorded value ÷ quantity; never guessed. */
+export const unit = (r: FinancialRegistry, i: FinancialInstrument, events: readonly FlowEvent[], date: string): { price: number | null; priceDate: string | null } => {
   const v = latestValuation(r, i.id, date);
   if (v?.quote) return { price: v.quote.price * v.quote.fxRate, priceDate: v.date };
   const s = supportValue(r, i, events, date);
