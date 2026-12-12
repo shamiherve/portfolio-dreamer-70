@@ -135,3 +135,22 @@ describe("Simulateur d’apport — destination et score", () => {
     expect(parseRestoration(before).kind).toBe("complete-v2");
   });
 });
+
+describe("Simulateur d’apport — le choix des titres reste à l’utilisateur", () => {
+  it("seuls les ETF sont achetés ; actions, or et fonds euros restent en liquidités, et les quatre montants se recoupent", () => {
+    for (const [account, cls] of [[ALL_ACCOUNTS, ALL_CLASSES], ["cto", ALL_CLASSES], ["av", ALL_CLASSES], ["pea", ALL_CLASSES]] as const) {
+      const c = ctx(), r = simulatePlan(c, 1000, account, cls);
+      for (const x of r.cells) {
+        expect(x.invested + x.kept + x.remainder).toBeCloseTo(x.theoretical, 6);
+        if (x.classId !== "etf") { expect(x.purchases).toEqual([]); expect(x.invested).toBe(0); expect(x.kept).toBeCloseTo(x.theoretical, 6); expect(x.remainder).toBe(0); }
+        else expect(x.kept).toBe(0);
+      }
+      expect(r.invested + r.kept + r.remainder + r.unallocated).toBeCloseTo(1000, 6);
+      // Score: executed purchases only — cash kept or left over never moves it.
+      const bought = r.cells.filter(x => x.invested > 0).map(x => ({ accountId: x.accountId, classId: x.classId, value: x.invested }));
+      const expected = analyse(c.portfolio, { ...c.wealth, holdings: [...c.wealth.holdings, ...bought.map((b, i) => ({ ...c.wealth.holdings[0]!, id: `t${i}`, accountId: b.accountId, classId: b.classId, kind: "value" as const, quantity: 0, price: null, value: b.value }))] });
+      expect(r.after.score).toBeCloseTo(expected.score!, 9);
+      if (r.invested === 0) expect(r.after.score).toBeCloseTo(r.before.score!, 9);
+    }
+  });
+});

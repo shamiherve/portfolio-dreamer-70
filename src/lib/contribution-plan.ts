@@ -10,7 +10,9 @@ import { unit } from "./pea-pocket";
  * Executable layer of the contribution simulator. The theoretical split still comes from the unchanged engines
  * (optimizeAllAccounts, simulateContribution, minimalToTargets); this module only decides what can really be bought:
  * whole units of supports that carry their own objective (ETF weights). Money aimed at a class whose supports have
- * no individual objective is left as cash, never spread by an invented objective. Read-only: nothing is persisted.
+ * no individual objective is left as cash, never spread by an invented objective: objectives are allocation
+ * guides, never purchase obligations, and the choice of a stock, gold or fund support stays with the user.
+ * Read-only: nothing is persisted.
  */
 export const ALL_CLASSES = "all";
 export type LeftoverReason = "none" | "whole-units" | "degrades" | "no-objective" | "no-price";
@@ -123,7 +125,7 @@ export function theoreticalSplit(portfolio: Portfolio, w: Wealth, amount: number
 
 export interface PlanContext { portfolio: Portfolio; wealth: Wealth; registry: FinancialRegistry; events: readonly FlowEvent[]; date: string; pea: Position[] }
 export interface Purchase { id: string; name: string; units: number; price: number; amount: number }
-export interface PlanCell { accountId: string; classId: string; theoretical: number; invested: number; leftover: number; reason: LeftoverReason; exact: boolean; cheapest: number | null; purchases: Purchase[]; withoutObjective: string[] }
+export interface PlanCell { accountId: string; classId: string; theoretical: number; invested: number; leftover: number; kept: number; remainder: number; reason: LeftoverReason; exact: boolean; cheapest: number | null; purchases: Purchase[]; withoutObjective: string[] }
 
 /** Pockets of supports with their own objective inside one account × class cell. */
 function pockets(c: PlanContext, accountId: string, classId: string): { lines: PocketLine[]; withoutObjective: string[] } [] {
@@ -159,14 +161,17 @@ export function executeSplit(c: PlanContext, split: CellSplit[], amount: number)
       for (const l of p.lines) { const u = plan.units.get(l.id) ?? 0; if (u > 0) purchases.push({ id: l.id, name: l.name, units: u, price: l.price!, amount: u * l.price! }); }
       left -= plan.spent; reason = plan.reason; exact = exact && plan.exact; cheapest = plan.cheapest;
     }
-    const invested = s.value - left;
-    return { accountId: s.accountId, classId: s.classId, theoretical: s.value, invested, leftover: Math.max(0, left), reason: left < 0.005 ? "none" : reason, exact, cheapest, purchases, withoutObjective };
+    const invested = s.value - left, leftover = Math.max(0, left), why: LeftoverReason = left < 0.005 ? "none" : reason;
+    // « kept »: no support was chosen, the user decides; « remainder »: what the ETF whole-unit purchases could not place.
+    const kept = why === "no-objective" ? leftover : 0, remainder = why === "none" || why === "no-objective" ? 0 : leftover;
+    return { accountId: s.accountId, classId: s.classId, theoretical: s.value, invested, leftover, kept, remainder, reason: why, exact, cheapest, purchases, withoutObjective };
   });
   const invested = cells.reduce((t, x) => t + x.invested, 0);
   const safe = Number.isFinite(amount) && amount > 0 ? amount : 0;
   const after = analyse(c.portfolio, { ...c.wealth, holdings: [...c.wealth.holdings, ...simHoldings(cells.map(x => ({ accountId: x.accountId, classId: x.classId, value: x.invested })))] });
   const theoreticalAfter = analyse(c.portfolio, { ...c.wealth, holdings: [...c.wealth.holdings, ...simHoldings(split)] });
-  return { amount: safe, before, after, theoreticalAfter, cells, invested, leftover: Math.max(0, safe - invested), exact: cells.every(x => x.exact) };
+  const kept = cells.reduce((t, x) => t + x.kept, 0), remainder = cells.reduce((t, x) => t + x.remainder, 0);
+  return { amount: safe, before, after, theoreticalAfter, cells, invested, kept, remainder, leftover: Math.max(0, safe - invested), exact: cells.every(x => x.exact) };
 }
 
 /** « Simuler un apport »: theoretical destination, then executable purchases. */
