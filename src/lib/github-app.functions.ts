@@ -151,3 +151,125 @@ export const testGithubAppConnection = createServerFn({ method: "POST" }).handle
     };
   }
 });
+
+const TEST_PATH = "tests/connection-test.json";
+const TEST_CONTENT = '{"test":"equilibre-github-app","status":"ok"}';
+type WriteStep = { ok: boolean; message: string };
+type WriteTestResult = {
+  ok: boolean;
+  creation: WriteStep;
+  lecture: WriteStep;
+  suppression: WriteStep;
+  absence: WriteStep;
+  testedAt: string;
+};
+
+const writeHeaders = (token: string, accept = "application/vnd.github+json") => ({
+  Accept: accept,
+  Authorization: `Bearer ${token}`,
+  "Content-Type": "application/json",
+  "X-GitHub-Api-Version": API_VERSION,
+  "User-Agent": "Equilibre-GitHub-App-Test",
+});
+
+/** Test limité à tests/connection-test.json ; aucune sauvegarde patrimoniale n'est lue ou écrite. */
+export const testGithubAppWrite = createServerFn({ method: "POST" }).handler(async (): Promise<WriteTestResult> => {
+  const testedAt = new Date().toISOString();
+  const result: WriteTestResult = {
+    ok: false,
+    creation: { ok: false, message: "Non exécutée." },
+    lecture: { ok: false, message: "Non exécutée." },
+    suppression: { ok: false, message: "Non exécutée." },
+    absence: { ok: false, message: "Non vérifiée." },
+    testedAt,
+  };
+  const appId = process.env["GITHUB_APP_ID"];
+  const installationId = process.env["GITHUB_INSTALLATION_ID"];
+  const privateKey = process.env["GITHUB_APP_PRIVATE_KEY"];
+  if (!appId || !installationId || !privateKey) {
+    result.creation.message = "Secrets GitHub App absents de l’environnement serveur.";
+    return result;
+  }
+
+  let token: string;
+  try {
+    const jwt = await createAppJwt(appId, privateKey);
+    const response = await fetch(`https://api.github.com/app/installations/${encodeURIComponent(installationId)}/access_tokens`, {
+      method: "POST",
+      headers: writeHeaders(jwt),
+      body: JSON.stringify({}),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) {
+      result.creation.message = `Jeton d’installation indisponible : ${await providerError(response)}`;
+      return result;
+    }
+    token = z.object({ token: z.string().min(1) }).parse(await response.json()).token;
+  } catch (error) {
+    result.creation.message = error instanceof Error ? `Authentification impossible : ${error.message}` : "Authentification impossible.";
+    return result;
+  }
+
+  const url = `https://api.github.com/repos/${REPOSITORY}/contents/${TEST_PATH}`;
+  let sha: string;
+  try {
+    const response = await fetch(url, {
+      method: "PUT",
+      headers: writeHeaders(token),
+      body: JSON.stringify({
+        message: "Test temporaire de connexion Equilibre",
+        content: btoa(TEST_CONTENT),
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (response.status !== 201) {
+      result.creation.message = await providerError(response);
+      return result;
+    }
+    sha = z.object({ content: z.object({ sha: z.string().min(1) }) }).parse(await response.json()).content.sha;
+    result.creation = { ok: true, message: `Création réussie : ${TEST_PATH}.` };
+  } catch (error) {
+    result.creation.message = error instanceof Error ? `Création échouée : ${error.message}` : "Création échouée.";
+    return result;
+  }
+
+  try {
+    const response = await fetch(url, {
+      headers: writeHeaders(token, "application/vnd.github.raw+json"),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) result.lecture.message = await providerError(response);
+    else if (await response.text() !== TEST_CONTENT) result.lecture.message = "Le contenu relu est différent du contenu exact attendu.";
+    else result.lecture = { ok: true, message: "Lecture réussie et contenu exact vérifié." };
+  } catch (error) {
+    result.lecture.message = error instanceof Error ? `Lecture échouée : ${error.message}` : "Lecture échouée.";
+  }
+
+  try {
+    const response = await fetch(url, {
+      method: "DELETE",
+      headers: writeHeaders(token),
+      body: JSON.stringify({ message: "Suppression du test temporaire Equilibre", sha }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) result.suppression.message = await providerError(response);
+    else result.suppression = { ok: true, message: `Suppression réussie : ${TEST_PATH}.` };
+  } catch (error) {
+    result.suppression.message = error instanceof Error ? `Suppression échouée : ${error.message}` : "Suppression échouée.";
+  }
+
+  try {
+    const response = await fetch(url, {
+      headers: writeHeaders(token, "application/vnd.github.raw+json"),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (response.status === 404) result.absence = { ok: true, message: "Absence du fichier temporaire confirmée." };
+    else if (response.ok) result.absence.message = "Le fichier temporaire est encore présent.";
+    else result.absence.message = await providerError(response);
+  } catch (error) {
+    result.absence.message = error instanceof Error ? `Vérification impossible : ${error.message}` : "Vérification impossible.";
+  }
+
+  result.ok = result.creation.ok && result.lecture.ok && result.suppression.ok && result.absence.ok;
+  return result;
+});
