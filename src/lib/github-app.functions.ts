@@ -371,3 +371,41 @@ export const uploadEncryptedBackup = createServerFn({ method: "POST" })
       return { ok: false, step: "verification", message: error instanceof Error ? `Fichier créé, mais vérification impossible : ${error.message}. Aucune suppression effectuée.` : "Fichier créé, mais vérification impossible. Aucune suppression effectuée.", filename: data.filename, uploadedAt };
     }
   });
+
+const RESTORATION_TEST_FILENAME = "equilibre-v2-2026-12-14-15-35-27.json.enc";
+type EncryptedDownloadResult =
+  | { ok: true; filename: string; content: string; size: number; sha256: string; downloadedAt: string }
+  | { ok: false; message: string; downloadedAt: string };
+
+/** Lecture exclusive du fichier de test demandé ; seul le contenu chiffré est renvoyé. */
+export const downloadEncryptedBackupForTest = createServerFn({ method: "POST" })
+  .inputValidator((input: unknown) => z.object({ filename: z.literal(RESTORATION_TEST_FILENAME) }).strict().parse(input))
+  .handler(async ({ data }): Promise<EncryptedDownloadResult> => {
+    const downloadedAt = new Date().toISOString();
+    const appId = process.env["GITHUB_APP_ID"];
+    const installationId = process.env["GITHUB_INSTALLATION_ID"];
+    const privateKey = process.env["GITHUB_APP_PRIVATE_KEY"];
+    if (!appId || !installationId || !privateKey) return { ok: false, message: "Secrets GitHub App absents de l’environnement serveur.", downloadedAt };
+    try {
+      const jwt = await createAppJwt(appId, privateKey);
+      const tokenResponse = await fetch(`https://api.github.com/app/installations/${encodeURIComponent(installationId)}/access_tokens`, {
+        method: "POST",
+        headers: writeHeaders(jwt),
+        body: JSON.stringify({}),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!tokenResponse.ok) return { ok: false, message: await providerError(tokenResponse), downloadedAt };
+      const token = z.object({ token: z.string().min(1) }).parse(await tokenResponse.json()).token;
+      const response = await fetch(`https://api.github.com/repos/${REPOSITORY}/contents/backups/${data.filename}`, {
+        headers: writeHeaders(token, "application/vnd.github.raw+json"),
+        signal: AbortSignal.timeout(20000),
+      });
+      if (!response.ok) return { ok: false, message: await providerError(response), downloadedAt };
+      const content = await response.text();
+      encryptedBackupEnvelopeSchema.parse(JSON.parse(content));
+      if (!content.length) return { ok: false, message: "Le fichier chiffré téléchargé est vide.", downloadedAt };
+      return { ok: true, filename: data.filename, content, size: new TextEncoder().encode(content).length, sha256: await sha256Hex(content), downloadedAt };
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? `Téléchargement ou validation du fichier chiffré impossible : ${error.message}` : "Téléchargement du fichier chiffré impossible.", downloadedAt };
+    }
+  });
