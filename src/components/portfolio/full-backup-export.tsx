@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { parseRestoration, readCompleteBackup, restoreBackup, snapshot, type Restoration } from "@/lib/backup-restoration";
 import { SAFETY_KEY, recoverLocalTransaction } from "@/lib/local-transaction";
 import { downloadJson } from "./target-editor";
+import { EncryptedGithubBackup } from "./encrypted-github-backup";
 
 export function FullBackupExport({ ready }: { ready: boolean }) {
   const [summary, setSummary] = useState<ReturnType<typeof readCompleteBackup> | null>(null);
@@ -48,6 +49,7 @@ export function FullBackupExport({ ready }: { ready: boolean }) {
     </div>}
     {safetyAvailable && <p role="status" className="text-sm text-success">Restauration enregistrée. Copie de sécurité locale conservée.</p>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    <EncryptedGithubBackup ready={ready} />
     {summary && <div role="status" className="space-y-2 text-sm">
       <p>Fichier complet v2 généré, téléchargement déclenché le {new Date(summary.backup.exportedAt).toLocaleString("fr-FR", { timeZone: "Europe/Paris" })} (Paris).</p>
       <p className="text-muted-foreground">{summary.backup.portfolio.positions.length} positions ETF · {summary.backup.wealth.holdings.length} positions non-ETF · {summary.backup.wealth.accounts.length} comptes · {summary.backup.wealth.classes.length} classes · {summary.backup.simulations.length} simulations · {summary.backup.ledger.events.length} événements financiers · thème</p>
