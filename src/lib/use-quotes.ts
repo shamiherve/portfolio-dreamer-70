@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { fetchQuotes, mergeQuotes } from "./euronext-quotes";
-import type { Portfolio } from "./portfolio";
+import { PORTFOLIO_KEY, type Portfolio } from "./portfolio";
 
 const CACHE_DURATION = 15 * 60 * 1000;
 const REQUEST_TIMEOUT = 15000;
@@ -132,7 +132,7 @@ export function useQuotes(
   useEffect(() => {
     mountedRef.current = true;
 
-    if (ready && !blocked) {
+    if (ready && !blocked && localStorage.getItem(PORTFOLIO_KEY) !== null) {
       void refresh();
     }
 
