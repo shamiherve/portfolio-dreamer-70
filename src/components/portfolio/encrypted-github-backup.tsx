@@ -4,8 +4,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { readCompleteBackup } from "@/lib/backup-restoration";
-import { decryptCompleteBackup, encryptCompleteBackup, encryptedBackupFilename } from "@/lib/encrypted-backup";
+import { checkBackupReadiness, createGuardedEncryptedBackup, type BackupReadiness } from "@/lib/backup-guard";
 import { uploadEncryptedBackup } from "@/lib/github-app.functions";
 
 type UploadSuccess = Extract<Awaited<ReturnType<typeof uploadEncryptedBackup>>, { ok: true }>;
@@ -18,18 +17,17 @@ export function EncryptedGithubBackup({ ready }: { ready: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<UploadSuccess | null>(null);
+  const [readiness, setReadiness] = useState<BackupReadiness | null>(null);
 
   const submit = async () => {
     if (passphrase.length < 12) { setError("Utilisez une phrase secrète d’au moins 12 caractères."); return; }
     if (passphrase !== confirmation) { setError("Les deux phrases secrètes ne correspondent pas."); return; }
     setBusy(true); setError(""); setResult(null);
     try {
-      const backup = readCompleteBackup(localStorage);
-      const encrypted = await encryptCompleteBackup(backup.content, passphrase);
-      // Contrôle local avant envoi : seule cette enveloppe chiffrée quittera le navigateur.
-      if (await decryptCompleteBackup(encrypted.content, passphrase) !== backup.content) throw new Error("Le contrôle local du chiffrement a échoué.");
-      const filename = encryptedBackupFilename(backup.backup.exportedAt);
-      const response = await upload({ data: { filename, content: encrypted.content } });
+      // Garde-fou relu au moment de l'envoi : aucun chiffrement ni appel GitHub si les données sont vides ou incomplètes.
+      const outcome = await createGuardedEncryptedBackup(localStorage, passphrase, upload);
+      if (outcome.status === "blocked") { setReadiness(outcome.block); return; }
+      const response = outcome.response;
       if (!response.ok) setError(`${response.message} Aucune donnée locale n’a été modifiée.`);
       else setResult(response);
     } catch (cause) {
@@ -40,7 +38,7 @@ export function EncryptedGithubBackup({ ready }: { ready: boolean }) {
   };
 
   return <div className="space-y-3 border-t border-border pt-3">
-    <Button size="sm" variant="outline" disabled={!ready || busy} onClick={() => { setOpen(value => !value); setError(""); setResult(null); }}>
+    <Button size="sm" variant="outline" disabled={!ready || busy} onClick={() => { setOpen(value => !value); setError(""); setResult(null); setReadiness(checkBackupReadiness(localStorage)); }}>
       <CloudUpload className="text-info" />Créer une sauvegarde chiffrée sur GitHub
     </Button>
     {open && <form className="space-y-3 border-l-2 border-info bg-surface-muted p-4" onSubmit={event => { event.preventDefault(); void submit(); }}>
@@ -53,7 +51,9 @@ export function EncryptedGithubBackup({ ready }: { ready: boolean }) {
         <div className="space-y-1"><Label htmlFor="backup-passphrase">Phrase secrète</Label><Input id="backup-passphrase" type="password" autoComplete="new-password" minLength={12} required value={passphrase} onChange={event => setPassphrase(event.target.value)} /></div>
         <div className="space-y-1"><Label htmlFor="backup-passphrase-confirmation">Confirmer la phrase secrète</Label><Input id="backup-passphrase-confirmation" type="password" autoComplete="new-password" minLength={12} required value={confirmation} onChange={event => setConfirmation(event.target.value)} /></div>
       </div>
-      <Button type="submit" size="sm" disabled={busy || !passphrase || !confirmation}>{busy ? "Chiffrement, envoi et vérification…" : "Chiffrer et créer la sauvegarde"}</Button>
+      {readiness?.ok && readiness.state === "sans-position" && <p className="text-sm text-muted-foreground">Données complètes et cohérentes · portefeuille actuellement sans position investie.</p>}
+      {readiness && !readiness.ok && <p role="alert" className="text-sm text-destructive">{readiness.message}</p>}
+      <Button type="submit" size="sm" disabled={busy || !passphrase || !confirmation || (readiness !== null && !readiness.ok)}>{busy ? "Chiffrement, envoi et vérification…" : "Chiffrer et créer la sauvegarde"}</Button>
     </form>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {result && <div role="status" className="space-y-1 text-sm">
