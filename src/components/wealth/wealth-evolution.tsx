@@ -4,6 +4,7 @@ import { AlertTriangle, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { fetchHistory, type HistoryCheck } from "@/lib/history-prices.functions";
 import { recoverHistory, type HistoryResult } from "@/lib/history-recovery";
+import { indexedDbHistoryStore, type HistoryStore } from "@/lib/history-cache";
 import { DATA_KEYS } from "@/lib/local-transaction";
 import { notifyLocalData, subscribeLocalData } from "@/lib/local-data-events";
 import { readLedger } from "@/lib/ledger";
@@ -41,8 +42,9 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
   const shownTouched = useRef(false);
   const [mode, setMode] = useState<"value" | "perf">("value");
   const [period, setPeriod] = useState<PeriodId>("all");
-  const [data, setData] = useState<{ checks: HistoryCheck[]; fx: Record<string, PricePoint[]>; fxIssues: string[]; at: string } | null>(null);
-  const historyBatches = useRef(new Map<string, HistoryResult>());
+  const [data, setData] = useState<HistoryResult | null>(null);
+  // Public closes and rates kept in the browser (IndexedDB); never a source for positions, ledger or backups.
+  const historyStore = useRef<HistoryStore | null>(null);
   const historySource = useRef("");
   const historyRun = useRef(0);
   const [loading, setLoading] = useState(false);
@@ -80,14 +82,14 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
   const instruments = useMemo(() => resolveHistoryInstruments(moves, portfolio, wealth, registry), [moves, portfolio, wealth, registry]);
   const registryIssues = useMemo(() => unpricedRegistryTrades(events ?? [], registry), [events, registry]);
 
-  async function load(force = false) {
+  async function load(force = false, reload?: string | "all") {
     const firstMove = moves[0];
     if (!firstMove) return;
     setLoading(true); setErr(null);
     const run = ++historyRun.current;
-    if (historySource.current !== requestKey) { historySource.current = requestKey; historyBatches.current = new Map(); setData(null); }
-    const batches = historyBatches.current;
-    try { await recoverHistory(instruments.map(({ key, isin, symbol, currency }) => ({ key, isin, symbol, currency })), firstMove.date, today(), batches, request => fetchHistory({ data: request }), next => { if (run === historyRun.current) setData(next); }, force); }
+    if (historySource.current !== requestKey) { historySource.current = requestKey; setData(null); }
+    const store = historyStore.current ??= indexedDbHistoryStore();
+    try { await recoverHistory(instruments.map(({ key, isin, symbol, currency }) => ({ key, isin, symbol, currency })), firstMove.date, today(), store, request => fetchHistory({ data: request }), next => { if (run === historyRun.current) setData(next); }, { force, ...(reload ? { reload: reload === "all" ? "all" as const : [reload] } : {}) }); }
     catch (e) { if (run === historyRun.current) setErr(e instanceof Error ? e.message : "Cours historiques indisponibles"); }
     finally { if (run === historyRun.current) setLoading(false); }
   }
@@ -133,8 +135,10 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
     if (!force && bench && bench.from <= firstDate && Date.now() - Date.parse(bench.at) < BENCHMARK_CACHE_HOURS * 3600e3) return;
     setBenchLoading(true); setBenchErr(null);
     try {
-      const r = await fetchHistory({ data: { items: BENCHMARKS.map(b => ({ key: b.id, isin: b.isin, symbol: b.symbol, currency: "EUR" })), from: firstDate } });
-      const cache = { from: firstDate, at: r.at, checks: r.checks }; setBench(cache); saveBench({ cache });
+      // Same engine, stored observations and protections as the history: only the indices, only what they miss.
+      const store = historyStore.current ??= indexedDbHistoryStore(); const seen: { from: string; at: string; checks: HistoryCheck[] }[] = [];
+      await recoverHistory(BENCHMARKS.map(b => ({ key: b.id, isin: b.isin, symbol: b.symbol, currency: "EUR" })), firstDate, today(), store, request => fetchHistory({ data: request }), next => { const cache = { from: firstDate, at: next.at, checks: next.checks }; seen.push(cache); setBench(cache); }, { force });
+      const cache = seen.at(-1); if (cache) saveBench({ cache });
     } catch (e) { setBenchErr(e instanceof Error ? e.message : "Données indisponibles"); } finally { setBenchLoading(false); }
   }
   useEffect(() => { if (compare) void loadBench(); }, [compare, firstDate]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -145,7 +149,7 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
   const comparison = useMemo(() => {
     if (!compare || !series || !start || !perf) return null;
     const hist: Partial<Record<BenchmarkId, PricePoint[]>> = {};
-    for (const c of bench?.checks ?? []) if (!c.issues.length && c.points.length) hist[c.key as BenchmarkId] = c.points;
+    for (const c of bench?.checks ?? []) if (c.points.length) hist[c.key as BenchmarkId] = c.points;
     if (activeTarget === "global" || activeTarget === "pea" || activeTarget === "cto") {
       const k = activeTarget as "global" | "pea" | "cto";
       if (k !== "global" && !series[k].some(p => p.date >= start && p.value !== null && p.value !== 0)) return { unavailable: true as const };
@@ -238,7 +242,8 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
     {ledgerError && <p role="alert" className="text-sm text-destructive">{ledgerError}</p>}
     {err && <p role="alert" className="text-sm text-destructive">{err}</p>}
     {events && !moves.length && <p className="text-sm text-muted-foreground">Aucun mouvement PEA ou CTO dans le grand livre de ce navigateur : rien à reconstituer.</p>}
-    {loading && <p role="status" className="text-sm text-muted-foreground">{data ? "Actualisation de l’historique en cours…" : "Récupération des cours historiques…"}</p>}
+    {loading && <p role="status" className="text-sm text-muted-foreground">{data ? "Actualisation de l’historique en cours…" : "Récupération des cours historiques…"}{data?.progress ? ` ${data.progress.done} / ${data.progress.total} instruments et devises vérifiés.` : ""}</p>}
+    {data?.notes?.map(n => <p key={n} role="status" className="text-sm text-warning">{n}</p>)}
 
     {series && <>
       <div className="grid gap-3 text-sm md:grid-cols-2 xl:grid-cols-3">{visibleSeries.filter(s => shown.includes(s.id)).map(s => { const x = summary(s.id); return <div key={s.id} className="space-y-2 rounded-md border border-border p-3">
@@ -253,6 +258,7 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
       <p className="text-xs text-muted-foreground">TWR : performance des placements, versements neutralisés (courbe). MWR (TRI) : rendement de votre argent, pondéré par les dates et montants des versements, cumulé sur la période. Gain ou perte de la période = valeur finale − valeur de début − versements nets. Plus-value totale = valeur finale − versements nets depuis le premier mouvement. Une valeur inconnue reste « Indisponible ».</p>
 
       <p className="text-xs text-muted-foreground">Début : {fr(start)} · Dernière donnée : {fr(last?.date ?? null)} · Dernière clôture non reportée : {fr(lastFresh?.date ?? null)} · Cours récupérés le {data ? new Date(data.at).toLocaleString("fr-FR") : "—"}</p>
+      {data?.fxStatus?.filter(x => x.pending && x.lastDate).map(x => <p key={x.currency} className="text-xs text-muted-foreground">Taux BCE {x.currency} : dernier taux publié le {fr(x.lastDate)} ; aucun taux plus récent publié à ce jour (week-end, jour férié ou publication à venir) — ce n’est pas une erreur.</p>)}
 
       {compare && <div className="space-y-2">
         <div role="group" aria-label="Comparer" className="flex flex-wrap gap-1">{targets.map(t => <Button key={t.id} size="sm" variant={activeTarget === t.id ? "default" : "outline"} aria-pressed={activeTarget === t.id} onClick={() => setTarget(t.id)}>{t.label}</Button>)}</div>
@@ -304,8 +310,9 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
     </details>; })()}
 
     {data && <details className="text-sm"><summary className="cursor-pointer font-medium">Vérification des instruments ({data.checks.length})</summary>
-      <div className="mt-2 overflow-x-auto"><table className="w-full text-left text-xs"><thead className="text-muted-foreground"><tr><th className="p-1">Instrument</th><th className="p-1">ISIN</th><th className="p-1">Ticker</th><th className="p-1">Place</th><th className="p-1">Devise</th><th className="p-1">Historique depuis</th><th className="p-1">Points</th><th className="p-1">État</th></tr></thead>
-        <tbody>{data.checks.map(c => { const i = instruments.find(x => x.key === c.key); return <tr key={c.key} className="border-t border-border"><td className="p-1">{i?.name}</td><td className="p-1 font-mono">{c.isin}</td><td className="p-1 font-mono">{c.symbol ?? "—"}</td><td className="p-1">{c.exchange ?? "—"}</td><td className="p-1">{c.currency ?? "—"}</td><td className="p-1">{fr(c.first)}</td><td className="p-1 tabular-nums">{c.points.length}</td><td className={`p-1 ${c.issues.length ? "text-warning" : ""}`}>{c.issues.length ? c.issues.join(" ") : "OK"}</td></tr>; })}</tbody></table></div>
+      <div className="mt-2 overflow-x-auto"><table className="w-full text-left text-xs"><thead className="text-muted-foreground"><tr><th className="p-1">Instrument</th><th className="p-1">ISIN</th><th className="p-1">Ticker</th><th className="p-1">Place</th><th className="p-1">Devise</th><th className="p-1">Historique depuis</th><th className="p-1">Points</th><th className="p-1">État</th><th className="p-1">Historique enregistré</th></tr></thead>
+        <tbody>{data.checks.map(c => { const i = instruments.find(x => x.key === c.key); return <tr key={c.key} className="border-t border-border"><td className="p-1">{i?.name}</td><td className="p-1 font-mono">{c.isin}</td><td className="p-1 font-mono">{c.symbol ?? "—"}</td><td className="p-1">{c.exchange ?? "—"}</td><td className="p-1">{c.currency ?? "—"}</td><td className="p-1">{fr(c.first)}</td><td className="p-1 tabular-nums">{c.points.length}</td><td className={`p-1 ${c.issues.length ? "text-warning" : ""}`}>{c.issues.length ? c.issues.join(" ") : "OK"}</td><td className="p-1"><Button size="sm" variant="ghost" disabled={loading} onClick={() => void load(false, c.key)} aria-label={`Recharger l’historique de ${i?.name ?? c.isin}`}>Recharger</Button></td></tr>; })}</tbody></table></div>
+      <p className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">Les cours et taux déjà obtenus sont conservés dans ce navigateur, séparément de vos données financières et hors sauvegardes.<Button size="sm" variant="ghost" disabled={loading} onClick={() => void load(true, "all")}>Reconstruire tout l’historique enregistré</Button></p>
     </details>}
 
     <div className="flex flex-wrap items-center gap-3 border-t border-border pt-3 text-sm">
