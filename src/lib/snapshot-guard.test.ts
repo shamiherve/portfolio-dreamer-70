@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { closeInstant, guardLines, lastSession, marketOf, snapshotReadiness, type GuardLine } from "./snapshot-guard";
+import { civilDate, closeInstant, guardLines, lastSession, marketOf, planSnapshots, readPending, snapshotReadiness, type GuardLine } from "./snapshot-guard";
 
 const at = (s: string) => new Date(s);
 const etf: GuardLine = { name: "ETF S&P 500", account: "pea", exchange: "PAR", priceDate: "2026-12-07", retrievedAt: "2026-12-07T17:30:00.000Z" };
@@ -78,5 +78,85 @@ describe("Snapshot guard: only final closes of each market's own session", () =>
     expect(lines[3]).toMatchObject({ name: "ZZ9", priceDate: null, retrievedAt: null });
     const r = snapshotReadiness("2026-12-07", at("2026-12-07T23:04:00Z"), lines);
     expect(r.blockers.map(b => b.name)).toEqual(["ETF", "ZZ9"]);
+  });
+});
+
+const utc = (m: Parameters<typeof closeInstant>[0], d: string) => new Date(closeInstant(m, d)).toISOString().slice(0, 16);
+describe("Market hours follow IANA zones through both clock changes", () => {
+  it("European change (29/03/2026 and 25/10/2026): Paris, Zurich and London closes move in UTC, not in local time", () => {
+    expect(utc(euronext, "2026-03-27")).toBe("2026-03-27T17:05"); expect(utc(euronext, "2026-03-30")).toBe("2026-03-30T16:05");
+    expect(utc(euronext, "2026-10-23")).toBe("2026-10-23T16:05"); expect(utc(euronext, "2026-10-26")).toBe("2026-10-26T17:05");
+    expect(utc(six, "2026-03-27")).toBe("2026-03-27T17:10"); expect(utc(six, "2026-03-30")).toBe("2026-03-30T16:10");
+    expect(utc(lse, "2026-03-27")).toBe("2026-03-27T17:05"); expect(utc(lse, "2026-03-30")).toBe("2026-03-30T16:05");
+  });
+  it("US change (08/03/2026 and 01/11/2026): the New York close moves on its own dates", () => {
+    expect(utc(nyse, "2026-03-06")).toBe("2026-03-06T21:30"); expect(utc(nyse, "2026-03-09")).toBe("2026-03-09T20:30");
+    expect(utc(nyse, "2026-10-30")).toBe("2026-10-30T20:30"); expect(utc(nyse, "2026-11-02")).toBe("2026-11-02T21:30");
+  });
+  it("transition weeks: New York closes at 21:00 in Paris instead of 22:00, and the guard follows", () => {
+    const paris = (t: number) => new Intl.DateTimeFormat("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit" }).format(new Date(t));
+    // closeInstant includes the 30-minute margin.
+    expect(paris(closeInstant(nyse, "2026-03-06"))).toBe("22:30"); expect(paris(closeInstant(nyse, "2026-03-09"))).toBe("21:30"); expect(paris(closeInstant(nyse, "2026-03-27"))).toBe("21:30"); expect(paris(closeInstant(nyse, "2026-03-30"))).toBe("22:30");
+    expect(paris(closeInstant(nyse, "2026-10-23"))).toBe("22:30"); expect(paris(closeInstant(nyse, "2026-10-26"))).toBe("21:30"); expect(paris(closeInstant(nyse, "2026-10-30"))).toBe("21:30"); expect(paris(closeInstant(nyse, "2026-11-02"))).toBe("22:30");
+    // 26/10/2026, 21:40 in Paris (20:40 UTC): New York has closed although Paris is back on winter time.
+    const line = (retrievedAt: string): GuardLine => ({ ...us, priceDate: "2026-10-26", retrievedAt, fx: { currency: "USD", rateDate: "2026-10-26" } });
+    expect(snapshotReadiness("2026-10-26", at("2026-10-26T20:40:00Z"), [line("2026-10-26T20:35:00.000Z")]).ready).toBe(true);
+    expect(snapshotReadiness("2026-10-26", at("2026-10-26T20:20:00Z"), [line("2026-10-26T20:15:00.000Z")]).ready).toBe(false);
+    // 09/03/2026, 21:40 in Paris (20:40 UTC): same hour, US already on summer time.
+    const march: GuardLine = { ...us, priceDate: "2026-03-09", retrievedAt: "2026-03-09T20:35:00.000Z", fx: { currency: "USD", rateDate: "2026-03-09" } };
+    expect(snapshotReadiness("2026-03-09", at("2026-03-09T20:40:00Z"), [march]).ready).toBe(true);
+    expect(snapshotReadiness("2026-03-06", at("2026-03-06T20:40:00Z"), [{ ...march, priceDate: "2026-03-06", retrievedAt: "2026-03-06T20:35:00.000Z", fx: { currency: "USD", rateDate: "2026-03-06" } }]).ready).toBe(false);
+  });
+  it("derives the civil day from the zone, never from UTC", () => {
+    expect(civilDate(at("2026-12-07T23:04:00Z"), "Europe/Paris")).toBe("2026-12-08"); expect(civilDate(at("2026-12-07T23:04:00Z"), "America/New_York")).toBe("2026-12-07");
+    expect(civilDate(at("2026-07-01T22:30:00Z"), "Europe/Paris")).toBe("2026-07-02"); expect(civilDate(at("2026-07-02T03:30:00Z"), "America/New_York")).toBe("2026-07-01");
+    expect(civilDate(at("2026-03-29T00:30:00Z"), "Europe/Paris")).toBe("2026-03-29"); expect(civilDate(at("2026-10-25T22:30:00Z"), "Europe/Paris")).toBe("2026-10-25"); expect(civilDate(at("2026-10-25T23:30:00Z"), "Europe/Paris")).toBe("2026-10-26");
+  });
+});
+
+describe("Catch-up of a day opened too early", () => {
+  // Prices as the curve holds them: the 07/12 and 08/12 closes of each line, with their retrieval times.
+  const linesFor = (retrieved: Record<string, string | null>) => (date: string): GuardLine[] => [
+    { ...etf, priceDate: retrieved[`par:${date}`] === undefined ? null : date, retrievedAt: retrieved[`par:${date}`] ?? null },
+    { ...us, priceDate: retrieved[`us:${date}`] === undefined ? null : date, retrievedAt: retrieved[`us:${date}`] ?? null, fx: { currency: "USD", rateDate: date } },
+  ];
+  const range = { firstDate: "2026-01-29", lastDate: "2026-12-08" };
+  it("remembers the day when the US session is still open, records nothing", () => {
+    const now = at("2026-12-07T18:00:00Z");
+    const plan = planSnapshots({ today: civilDate(now, "Europe/Paris"), now, pending: [], recorded: [], ...range, lastDate: "2026-12-07", linesFor: linesFor({ "par:2026-12-07": "2026-12-07T17:30:00.000Z", "us:2026-12-07": "2026-12-07T17:55:00.000Z" }) });
+    expect(plan.record).toEqual([]); expect(plan.pending).toEqual(["2026-12-07"]); expect(plan.blocked[0]?.accounts).toEqual({ pea: true, cto: false });
+  });
+  it("records the day before at the next opening with that day's final closes, and keeps the new day pending", () => {
+    const now = at("2026-12-08T08:00:00Z"); const asked: string[] = [];
+    const lines = linesFor({ "par:2026-12-07": "2026-12-07T17:30:00.000Z", "us:2026-12-07": "2026-12-08T07:59:00.000Z" });
+    const plan = planSnapshots({ today: civilDate(now, "Europe/Paris"), now, pending: ["2026-12-07"], recorded: [], ...range, linesFor: d => { asked.push(d); return lines(d); } });
+    expect(plan.record).toEqual(["2026-12-07"]); expect(plan.pending).toEqual(["2026-12-08"]);
+    // Each date is judged with its own prices: the 07/12 never receives the 08/12 lines.
+    expect(asked).toEqual(["2026-12-07", "2026-12-08"]);
+    expect(lines("2026-12-07").every(l => l.priceDate === "2026-12-07")).toBe(true);
+  });
+  it("does not catch up while the caught-up day's own close is missing or was only seen intraday", () => {
+    const now = at("2026-12-08T08:00:00Z");
+    const carried = planSnapshots({ today: "2026-12-08", now, pending: ["2026-12-07"], recorded: [], ...range, linesFor: () => [{ ...etf, priceDate: "2026-12-04", retrievedAt: "2026-12-04T22:00:00.000Z" }] });
+    expect(carried.record).toEqual([]); expect(carried.blocked.map(b => b.date)).toEqual(["2026-12-07", "2026-12-08"]);
+    const intraday = planSnapshots({ today: "2026-12-08", now, pending: ["2026-12-07"], recorded: [], ...range, linesFor: linesFor({ "par:2026-12-07": "2026-12-07T17:30:00.000Z", "us:2026-12-07": "2026-12-07T17:55:00.000Z" }) });
+    expect(intraday.record).toEqual([]); expect(intraday.blocked[0]?.blockers[0]?.reason).toMatch(/relevé avant la clôture/);
+  });
+  it("never proposes a date that already has a snapshot, a day never opened, a future day or an expired reminder", () => {
+    const now = at("2026-12-08T22:00:00Z"); const ok = linesFor({ "par:2026-12-07": "2026-12-07T17:30:00.000Z", "us:2026-12-07": "2026-12-07T22:00:00.000Z", "par:2026-12-08": "2026-12-08T17:30:00.000Z", "us:2026-12-08": "2026-12-08T21:40:00.000Z", "par:2026-12-03": "2026-12-03T18:00:00.000Z", "us:2026-12-03": "2026-12-03T22:00:00.000Z", "par:2026-11-20": "2026-11-20T18:00:00.000Z", "us:2026-11-20": "2026-11-20T22:00:00.000Z" });
+    const plan = planSnapshots({ today: "2026-12-08", now, pending: ["2026-11-20", "2026-12-07", "2026-12-09"], recorded: ["2026-12-07"], ...range, linesFor: ok });
+    expect(plan.record).toEqual(["2026-12-08"]); expect(plan.pending).toEqual([]);
+    // 03/12 was never opened (not in the reminder): it is not created afterwards.
+    expect(planSnapshots({ today: "2026-12-08", now, pending: [], recorded: ["2026-12-08"], ...range, linesFor: ok }).record).toEqual([]);
+  });
+  it("identifies the session of the caught-up day without a UTC shift: 00:30 in Paris belongs to the new day", () => {
+    const now = at("2026-12-07T23:30:00Z"); // 08/12 00:30 in Paris, 07/12 18:30 in New York (after its close)
+    const today = civilDate(now, "Europe/Paris"); expect(today).toBe("2026-12-08");
+    const plan = planSnapshots({ today, now, pending: ["2026-12-07"], recorded: [], ...range, linesFor: linesFor({ "par:2026-12-07": "2026-12-07T17:30:00.000Z", "us:2026-12-07": "2026-12-07T23:29:00.000Z", "par:2026-12-08": "2026-12-07T23:29:00.000Z", "us:2026-12-08": "2026-12-07T23:29:00.000Z" }) });
+    expect(plan.record).toEqual(["2026-12-07"]); expect(plan.blocked.map(b => b.date)).toEqual(["2026-12-08"]);
+    expect(plan.blocked[0]?.blockers.every(b => /séance du 08\/12\/2026 non terminée/.test(b.reason))).toBe(true);
+  });
+  it("reads the reminder defensively", () => {
+    expect(readPending(null)).toEqual([]); expect(readPending("{oops")).toEqual([]); expect(readPending('["2026-12-07","x",3,"2026-12-07","2026-12-05"]')).toEqual(["2026-12-05", "2026-12-07"]);
   });
 });

@@ -19,7 +19,7 @@ import { BENCHMARKS, BENCHMARK_CACHE_HOURS, BENCHMARK_KEY, compareToBenchmarks, 
 import { useFinancialRegistry } from "@/lib/use-financial-registry";
 import { buildAccountHistory } from "@/lib/wealth-snapshot";
 import { curveSplit } from "@/lib/curve-split";
-import { guardLines, snapshotReadiness } from "@/lib/snapshot-guard";
+import { civilDate, guardLines, planSnapshots, readPending, SNAPSHOT_PENDING_KEY, SNAPSHOT_ZONE } from "@/lib/snapshot-guard";
 import { avSeries, combineWithAv } from "@/lib/av-series";
 import { alignSplits, ledgerSplits, buildMoves, finalQuantities, dayBreakdown, PERIODS, reconstruct, SNAPSHOTS_KEY, snapshotsSchema, toEur, upsertSnapshot, windowPerformance, windowStart, type PeriodId, type PricePoint, type Snapshots } from "@/lib/performance";
 
@@ -164,23 +164,39 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
   const targetLabel = targets.find(t => t.id === activeTarget)?.label ?? "Global";
 
   // A snapshot is definitive: every held line must rest on a final close of its own market, retrieved after that session ended.
+  // A day opened too early is remembered and recorded at a later opening with the closes of that very day.
   const [guardTick, setGuardTick] = useState(0);
-  const guard = useMemo(() => {
-    if (!series || !data) return null;
-    const held = [...finalQuantities(moves)].flatMap(([k, q]) => { const [account, isin] = k.split("|") as ["pea" | "cto", string]; return Math.abs(q) > 1e-9 ? [{ account, isin }] : []; });
-    return snapshotReadiness(today(), new Date(), guardLines(held, instruments, data.checks, prices, portfolio.quoteHistory ?? [], data.fx, today()));
-  }, [series, data, moves, instruments, prices, portfolio.quoteHistory, guardTick]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Daily snapshot of today's reconstructed values, only once enabled, only when complete and definitive; a recorded day is never rewritten.
+  const [caught, setCaught] = useState<string[]>([]);
+  const snapDay = civilDate(new Date(), SNAPSHOT_ZONE);
+  const plan = useMemo(() => {
+    if (!series || !data || !snaps || !series.global.length) return null;
+    let pending: string[] = []; try { pending = readPending(localStorage.getItem(SNAPSHOT_PENDING_KEY)); } catch { /* reminder only */ }
+    const linesFor = (date: string) => {
+      const held = [...finalQuantities(moves.filter(m => m.date <= date))].flatMap(([k, q]) => { const [account, isin] = k.split("|") as ["pea" | "cto", string]; return Math.abs(q) > 1e-9 ? [{ account, isin }] : []; });
+      return guardLines(held, instruments, data.checks, prices, portfolio.quoteHistory ?? [], data.fx, date);
+    };
+    const now = new Date();
+    return planSnapshots({ today: civilDate(now, SNAPSHOT_ZONE), now, pending, recorded: snaps.items.map(i => i.date), firstDate: series.global[0]!.date, lastDate: series.global.at(-1)!.date, linesFor });
+  }, [series, data, snaps, moves, instruments, prices, portfolio.quoteHistory, guardTick]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Only once enabled, only complete and definitive values of the recorded date itself; a recorded day is never rewritten.
   useEffect(() => {
-    if (loading || !snaps || !series || !allPerf || !guard?.ready) return;
-    const g = series.global.at(-1), p = series.pea.at(-1), c = series.cto.at(-1);
-    if (!g || !p || !c || g.date !== today() || g.value === null || p.value === null || c.value === null) return;
+    if (loading || !snaps || !series || !allPerf || !plan) return;
     try {
-      const next = upsertSnapshot(snaps, { date: g.date, at: new Date().toISOString(), total: g.value, pea: p.value, cto: c.value, perfGlobal: allPerf.global.at(-1) ?? null, perfPea: allPerf.pea.at(-1) ?? null, perfCto: allPerf.cto.at(-1) ?? null });
-      if (snaps.items.some(i => i.date === g.date)) return;
+      if (JSON.stringify(readPending(localStorage.getItem(SNAPSHOT_PENDING_KEY))) !== JSON.stringify(plan.pending)) localStorage.setItem(SNAPSHOT_PENDING_KEY, JSON.stringify(plan.pending));
+      if (!plan.record.length) return;
+      // Re-read at the write boundary: a date recorded meanwhile (another tab) is left untouched.
+      const raw = localStorage.getItem(SNAPSHOTS_KEY); let next = raw ? snapshotsSchema.parse(JSON.parse(raw)) : snaps; const added: string[] = [];
+      for (const date of plan.record) {
+        const i = series.global.findIndex(x => x.date === date); const g = series.global[i], p = series.pea[i], c = series.cto[i];
+        if (!g || !p || !c || g.value === null || p.value === null || c.value === null || next.items.some(x => x.date === date)) continue;
+        next = upsertSnapshot(next, { date, at: new Date().toISOString(), total: g.value, pea: p.value, cto: c.value, perfGlobal: allPerf.global[i] ?? null, perfPea: allPerf.pea[i] ?? null, perfCto: allPerf.cto[i] ?? null });
+        added.push(date);
+      }
+      if (!added.length) return;
       localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify(next)); notifyLocalData([SNAPSHOTS_KEY]);
-    } catch { setErr("Instantané du jour non enregistré."); }
-  }, [loading, snaps, series, allPerf, guard]);
+      setCaught(added.filter(d => d !== snapDay));
+    } catch { setErr("Instantané non enregistré."); }
+  }, [loading, snaps, series, allPerf, plan]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function enableSnapshots() {
     try {
@@ -323,14 +339,17 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
     </details>}
 
     <div className="flex flex-wrap items-center gap-3 border-t border-border pt-3 text-sm">
-      {snaps ? <p className="text-muted-foreground">Instantanés quotidiens actifs depuis le {new Date(snaps.enabledAt).toLocaleDateString("fr-FR")} · {snaps.items.length} enregistré(s), un par jour d’ouverture de l’application, jamais quand elle est fermée, et seulement quand tous les cours du jour sont des clôtures définitives. Un instantané enregistré n’est jamais modifié.</p>
+      {snaps ? <p className="text-muted-foreground">Instantanés quotidiens actifs depuis le {new Date(snaps.enabledAt).toLocaleDateString("fr-FR")} · {snaps.items.length} enregistré(s), un par jour d’ouverture de l’application, jamais quand elle est fermée, et seulement quand tous les cours du jour sont des clôtures définitives ; un jour ouvert trop tôt est rattrapé à une ouverture suivante. Un instantané enregistré n’est jamais modifié.</p>
         : <><Button size="sm" variant="outline" onClick={enableSnapshots}>Sauvegarder puis activer les instantanés quotidiens</Button><span className="text-xs text-muted-foreground">Télécharge d’abord une sauvegarde complète ; seuls les instantanés sont ensuite enregistrés, dans un emplacement séparé.</span></>}
     </div>
-    {snaps && series && guard && !guard.ready && !snaps.items.some(i => i.date === today()) && <div role="status" aria-label="Instantané du jour en attente" className="space-y-1 rounded-md border border-border p-3 text-sm">
-      <p className="font-medium">Instantané du {fr(today())} non enregistré : il attend des cours de clôture définitifs.</p>
-      <ul className="list-disc space-y-0.5 pl-5">{guard.blockers.map(b => <li key={`${b.account}${b.name}`}>{b.account.toUpperCase()} · {b.name} : {b.reason}</li>)}</ul>
-      {(["pea", "cto"] as const).filter(a => guard.accounts[a]).map(a => <p key={a} className="text-xs text-muted-foreground">{a.toUpperCase()} : tous ses cours sont des clôtures définitives.</p>)}
-      <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">Aucune valeur n’est estimée ni reprise d’une séance précédente. Les instantanés déjà enregistrés ne sont pas touchés.
+    {caught.length > 0 && <p role="status" className="text-sm text-muted-foreground">Instantané{caught.length > 1 ? "s" : ""} du {caught.map(fr).join(", ")} rattrapé{caught.length > 1 ? "s" : ""} avec les clôtures définitives de {caught.length > 1 ? "chaque date" : "cette date"}, sans toucher aux instantanés existants.</p>}
+    {snaps && series && plan && plan.blocked.length > 0 && <div role="status" aria-label="Instantanés en attente" className="space-y-2 rounded-md border border-border p-3 text-sm">
+      {plan.blocked.map(b => <div key={b.date} className="space-y-1">
+        <p className="font-medium">Instantané du {fr(b.date)} non enregistré : il attend des cours de clôture définitifs{b.date === snapDay ? "" : " de cette date"}.</p>
+        <ul className="list-disc space-y-0.5 pl-5">{b.blockers.map(x => <li key={`${x.account}${x.name}`}>{x.account.toUpperCase()} · {x.name} : {x.reason}</li>)}</ul>
+        {(["pea", "cto"] as const).filter(a => b.accounts[a]).map(a => <p key={a} className="text-xs text-muted-foreground">{a.toUpperCase()} : tous ses cours sont des clôtures définitives.</p>)}
+      </div>)}
+      <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">Aucune valeur n’est estimée ni reprise d’une autre séance. Un jour en attente est rattrapé à une prochaine ouverture, avec les clôtures de ce jour-là ; les instantanés déjà enregistrés ne sont jamais modifiés.
         <Button size="sm" variant="outline" disabled={loading} onClick={() => { setGuardTick(t => t + 1); void load(true); }}><RefreshCw className={loading ? "animate-spin" : ""} />Réessayer l’instantané</Button></p>
     </div>}
   </section>;

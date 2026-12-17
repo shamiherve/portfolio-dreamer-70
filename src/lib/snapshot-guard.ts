@@ -96,3 +96,32 @@ export function guardLines(held: readonly { account: GuardAccount; isin: string 
       ...(currency !== "EUR" ? { fx: { currency, rateDate: priceDate ? [...(fx[currency] ?? [])].reverse().find(p => p.date <= priceDate)?.date ?? null : null } } : {}) };
   });
 }
+
+/** Civil date of an instant in an IANA zone (never derived from UTC or from the device's zone). */
+export function civilDate(now: Date, tz: string) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(now).map(x => [x.type, x.value]));
+  return `${p["year"]}-${p["month"]}-${p["day"]}`;
+}
+/** The user's day: a snapshot is labelled with the civil date in Paris, each market's session being resolved in its own zone. */
+export const SNAPSHOT_ZONE = "Europe/Paris";
+/** Days opened but not yet recordable; browser-only reminder, never financial data nor part of a backup. */
+export const SNAPSHOT_PENDING_KEY = "equilibre.snapshot-pending.v1";
+export const PENDING_DAYS = 10;
+export function readPending(raw: string | null): string[] {
+  try { const v: unknown = JSON.parse(raw ?? "[]"); return Array.isArray(v) ? [...new Set(v.filter((d): d is string => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort() : []; } catch { return []; }
+}
+export interface SnapshotPlan { record: string[]; blocked: { date: string; blockers: GuardBlocker[]; accounts: Record<GuardAccount, boolean> }[]; pending: string[] }
+/**
+ * Today plus the days opened earlier without a recordable snapshot. Each date is judged with the prices of that very date
+ * (`linesFor(date)`), so a catch-up never uses a later close; a recorded date is never a candidate again.
+ */
+export function planSnapshots(o: { today: string; now: Date; pending: readonly string[]; recorded: readonly string[]; firstDate: string; lastDate: string; linesFor: (date: string) => GuardLine[] }): SnapshotPlan {
+  const oldest = addDays(o.today, -PENDING_DAYS);
+  const dates = [...new Set([...o.pending, o.today])].filter(d => d >= oldest && d <= o.today && d >= o.firstDate && d <= o.lastDate && !o.recorded.includes(d)).sort();
+  const plan: SnapshotPlan = { record: [], blocked: [], pending: [] };
+  for (const date of dates) {
+    const r = snapshotReadiness(date, o.now, o.linesFor(date));
+    if (r.ready) plan.record.push(date); else { plan.blocked.push({ date, blockers: r.blockers, accounts: r.accounts }); plan.pending.push(date); }
+  }
+  return plan;
+}
