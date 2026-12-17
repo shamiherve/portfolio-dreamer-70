@@ -37,7 +37,7 @@ export function historyPeriods(from: string, to: string) {
 }
 
 /** One bounded request per instrument and currency: no monthly fan-out or shared FX failure. Memory only. */
-export async function recoverHistory(items: HistoryRequest["items"], from: string, to: string, completed: Map<string, HistoryResult>, fetcher: (request: HistoryRequest) => Promise<HistoryResult>, publish: (data: HistoryResult) => void) {
+export async function recoverHistory(items: HistoryRequest["items"], from: string, to: string, completed: Map<string, HistoryResult>, fetcher: (request: HistoryRequest) => Promise<HistoryResult>, publish: (data: HistoryResult) => void, force = false) {
   const tasks: { key: string; request: HistoryRequest }[] = [];
   for (const instrument of items) {
     const request: HistoryRequest = { from, to, items: [instrument], includeFx: false };
@@ -53,8 +53,8 @@ export async function recoverHistory(items: HistoryRequest["items"], from: strin
       const task = tasks[index++]!;
       const old = completed.get(task.key);
       const complete = old && !old.fxIssues.length && old.checks.every(c => !c.issues.length && c.points.length);
-      // A same-day success is already current; a failed instrument/currency retries alone.
-      if (complete && old.at.slice(0, 10) === to) continue;
+      // A same-day success is already current; a failed instrument/currency retries alone. An explicit refresh (force) asks again, still one request each.
+      if (!force && complete && old.at.slice(0, 10) === to) continue;
       let result: HistoryResult;
       try { result = await fetcher(task.request); }
       catch { result = { checks: task.request.items.map(i => ({ ...i, exchange: null, currency: null, points: [], first: null, issues: [`Erreur réseau du ${task.request.from} au ${task.request.to} ; période à reprendre.`] })), fx: {}, fxIssues: (task.request.currencies ?? []).map(c => `Taux BCE ${c} : erreur réseau du ${task.request.from} au ${task.request.to} ; période à reprendre.`), at: new Date().toISOString() }; }

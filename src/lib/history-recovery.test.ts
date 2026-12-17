@@ -124,6 +124,20 @@ describe("lots historiques isolés", () => {
     expect(recovered.checks.every(c => c.points.length === 1 && !c.issues.length)).toBe(true);
     expect(recovered.fx["USD"]).toHaveLength(1); expect(recovered.fx["CHF"]).toHaveLength(1); expect(recovered.fxIssues).toEqual([]);
   });
+  it("actualisation explicite : redemande chaque instrument et devise une seule fois, sans doublon", async () => {
+    const completed = new Map<string, HistoryResult>(); const calls: HistoryRequest[] = []; const published: HistoryResult[] = [];
+    const now = new Date().toISOString(); const to = now.slice(0, 10);
+    const fetcher = async (r: HistoryRequest) => { calls.push(r); return { ...result(r), at: now }; };
+    await recoverHistory(items, "2026-12-01", to, completed, fetcher, d => published.push(d));
+    const first = published.at(-1)!; calls.length = 0; published.length = 0;
+    await recoverHistory(items, "2026-12-01", to, completed, fetcher, d => published.push(d));
+    expect(calls).toHaveLength(0); expect(published).toHaveLength(0);
+    await recoverHistory(items, "2026-12-01", to, completed, fetcher, d => published.push(d), true);
+    expect(calls).toHaveLength(5);
+    expect(calls.every(r => r.items.length <= 1 && (r.currencies?.length ?? 0) <= 1)).toBe(true);
+    expect(published.at(-1)!.checks.map(c => c.points)).toEqual(first.checks.map(c => c.points));
+    expect(published.at(-1)!.fx).toEqual(first.fx);
+  });
   it("conserve le split Embraer 1 → 4 et les deux achats Gold ETC sans modifier les mouvements", async () => {
     const embraer: Move[] = [
       { date: "2026-07-29", account: "cto", isin: "US29082A1079", dq: 1, cash: 0, external: 0, label: "buy" },

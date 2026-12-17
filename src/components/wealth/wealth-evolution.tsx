@@ -80,14 +80,14 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
   const instruments = useMemo(() => resolveHistoryInstruments(moves, portfolio, wealth, registry), [moves, portfolio, wealth, registry]);
   const registryIssues = useMemo(() => unpricedRegistryTrades(events ?? [], registry), [events, registry]);
 
-  async function load() {
+  async function load(force = false) {
     const firstMove = moves[0];
     if (!firstMove) return;
     setLoading(true); setErr(null);
     const run = ++historyRun.current;
     if (historySource.current !== requestKey) { historySource.current = requestKey; historyBatches.current = new Map(); setData(null); }
     const batches = historyBatches.current;
-    try { await recoverHistory(instruments.map(({ key, isin, symbol, currency }) => ({ key, isin, symbol, currency })), firstMove.date, today(), batches, request => fetchHistory({ data: request }), next => { if (run === historyRun.current) setData(next); }); }
+    try { await recoverHistory(instruments.map(({ key, isin, symbol, currency }) => ({ key, isin, symbol, currency })), firstMove.date, today(), batches, request => fetchHistory({ data: request }), next => { if (run === historyRun.current) setData(next); }, force); }
     catch (e) { if (run === historyRun.current) setErr(e instanceof Error ? e.message : "Cours historiques indisponibles"); }
     finally { if (run === historyRun.current) setLoading(false); }
   }
@@ -225,7 +225,7 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
     <div className="flex flex-wrap items-end justify-between gap-3">
       <div><h2 id="evolution-title" className="text-lg font-semibold">Évolution du patrimoine</h2>
         <p className="text-xs text-muted-foreground">PEA et CTO reconstitués à partir du grand livre, des transactions ETF et des cours de clôture historiques. Assurance-vie : valorisations saisies, affectations, intérêts et liquidités du contrat, sans cours quotidien ni valeur avant son ouverture. Lecture seule.</p></div>
-      <Button size="sm" variant="ghost" onClick={() => void load()} disabled={loading || !moves.length}><RefreshCw className={loading ? "animate-spin" : ""} />Actualiser l’historique</Button>
+      <Button size="sm" variant="ghost" onClick={() => void load(true)} disabled={loading || !moves.length}><RefreshCw className={loading ? "animate-spin" : ""} />Actualiser l’historique</Button>
     </div>
 
     <div className="flex flex-wrap gap-4">
@@ -238,7 +238,7 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
     {ledgerError && <p role="alert" className="text-sm text-destructive">{ledgerError}</p>}
     {err && <p role="alert" className="text-sm text-destructive">{err}</p>}
     {events && !moves.length && <p className="text-sm text-muted-foreground">Aucun mouvement PEA ou CTO dans le grand livre de ce navigateur : rien à reconstituer.</p>}
-    {loading && !data && <p className="text-sm text-muted-foreground">Récupération des cours historiques…</p>}
+    {loading && <p role="status" className="text-sm text-muted-foreground">{data ? "Actualisation de l’historique en cours…" : "Récupération des cours historiques…"}</p>}
 
     {series && <>
       <div className="grid gap-3 text-sm md:grid-cols-2 xl:grid-cols-3">{visibleSeries.filter(s => shown.includes(s.id)).map(s => { const x = summary(s.id); return <div key={s.id} className="space-y-2 rounded-md border border-border p-3">
