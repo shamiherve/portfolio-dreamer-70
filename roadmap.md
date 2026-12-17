@@ -1,4 +1,5 @@
 # ETF dashboard finalization
+- [x] Corriger uniquement la récupération historique par lots et les timeouts BCE : 430 tests passent ; navigateur fictif vérifie erreur isolée, reprise et conservation locale ; navigateur réel confirme EMBJ/XYL/PG/WMT, BCE toujours HTTP 503. Test synthétique de 142 jours incomplets sans interpolation ; les 142 jours réels restent non vérifiables sans les données du navigateur personnel. Aucune méthode financière modifiée.
 - [x] Add the approved shared wealth snapshot and 03/12 reference/rule tests, preserving the existing score denominator and buy-only engines; real reference total 3,100.46 EUR.
 - [x] Connect Dashboard, Positions, Gestion and Instruments to shared invested/cash/total values; include signed PEA/CTO cash in real allocation only.
 - [x] Connect manual account history and benchmark comparison to dated movements plus end-of-day valuations; preserve PEA/CTO historical pricing and returns; distinguish external withdrawals, support redemptions and same-day allocations to different supports.

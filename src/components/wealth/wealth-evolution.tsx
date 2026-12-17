@@ -3,6 +3,7 @@ import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YA
 import { AlertTriangle, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { fetchHistory, type HistoryCheck } from "@/lib/history-prices.functions";
+import { recoverHistory, type HistoryResult } from "@/lib/history-recovery";
 import { DATA_KEYS } from "@/lib/local-transaction";
 import { notifyLocalData, subscribeLocalData } from "@/lib/local-data-events";
 import { readLedger } from "@/lib/ledger";
@@ -41,6 +42,9 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
   const [mode, setMode] = useState<"value" | "perf">("value");
   const [period, setPeriod] = useState<PeriodId>("all");
   const [data, setData] = useState<{ checks: HistoryCheck[]; fx: Record<string, PricePoint[]>; fxIssues: string[]; at: string } | null>(null);
+  const historyBatches = useRef(new Map<string, HistoryResult>());
+  const historySource = useRef("");
+  const historyRun = useRef(0);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
@@ -80,12 +84,15 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
     const firstMove = moves[0];
     if (!firstMove) return;
     setLoading(true); setErr(null);
-    try { setData(await fetchHistory({ data: { items: instruments.map(({ key, isin, symbol, currency }) => ({ key, isin, symbol, currency })), from: firstMove.date } })); }
-    catch (e) { setErr(e instanceof Error ? e.message : "Cours historiques indisponibles"); }
-    finally { setLoading(false); }
+    const run = ++historyRun.current;
+    if (historySource.current !== requestKey) { historySource.current = requestKey; historyBatches.current = new Map(); setData(null); }
+    const batches = historyBatches.current;
+    try { await recoverHistory(instruments.map(({ key, isin, symbol, currency }) => ({ key, isin, symbol, currency })), firstMove.date, today(), batches, request => fetchHistory({ data: request }), next => { if (run === historyRun.current) setData(next); }); }
+    catch (e) { if (run === historyRun.current) setErr(e instanceof Error ? e.message : "Cours historiques indisponibles"); }
+    finally { if (run === historyRun.current) setLoading(false); }
   }
   const requestKey = JSON.stringify([moves[0]?.date, instruments.map(i => [i.key, i.symbol, i.currency])]);
-  useEffect(() => { if (events && registryReady && moves.length) void load(); }, [requestKey, registryReady]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (events && registryReady && moves.length) void load(); return () => { historyRun.current++; }; }, [requestKey, registryReady]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const splits = useMemo(() => ledgerSplits(moves), [moves]);
   const firstHeld = useMemo(() => { const q = new Map<string, number>(); const f = new Map<string, string>(); for (const m of moves) { if (!m.isin || !m.dq) continue; const k = `${m.account}|${m.isin}`; const v = (q.get(k) ?? 0) + m.dq; q.set(k, v); if (v > 1e-9 && !f.has(m.isin)) f.set(m.isin, m.date); } return f; }, [moves]);
@@ -153,7 +160,7 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
 
   // Daily snapshot of today's reconstructed values, only once enabled and only when complete.
   useEffect(() => {
-    if (!snaps || !series || !allPerf) return;
+    if (loading || !snaps || !series || !allPerf) return;
     const g = series.global.at(-1), p = series.pea.at(-1), c = series.cto.at(-1);
     if (!g || !p || !c || g.date !== today() || g.value === null || p.value === null || c.value === null) return;
     try {
@@ -162,7 +169,7 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
       if (prev && prev.total === g.value && prev.pea === p.value && prev.cto === c.value) return;
       localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify(next)); notifyLocalData([SNAPSHOTS_KEY]);
     } catch { setErr("Instantané du jour non enregistré."); }
-  }, [snaps, series, allPerf]);
+  }, [loading, snaps, series, allPerf]);
 
   function enableSnapshots() {
     try {
@@ -276,13 +283,14 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
       <p className="text-xs text-muted-foreground">Méthode : valeur = quantités × clôtures converties en euros (taux BCE) + espèces nettes. Performance pondérée par le temps : versements et retraits neutralisés ; dividendes, frais et taxes inclus. Global calculé sur PEA + CTO cumulés, jamais par moyenne. Solde initial : débute au premier mouvement documenté ({fr(moves[0]?.date ?? null)}) ; avant cette date, aucune donnée.</p>
     </>}
 
-    {(missingNames.length > 0 || issues.length > 0 || registryIssues.length > 0 || priceIssues.length > 0 || qtyIssues.length > 0 || (data?.fxIssues.length ?? 0) > 0) && <div role="alert" className="space-y-1 rounded-md border border-warning/50 bg-warning/10 p-3 text-sm">
+    {(missingNames.length > 0 || issues.length > 0 || registryIssues.length > 0 || priceIssues.length > 0 || qtyIssues.length > 0 || data?.checks.some(c => c.issues.length) || (data?.fxIssues.length ?? 0) > 0) && <div role="alert" className="space-y-1 rounded-md border border-warning/50 bg-warning/10 p-3 text-sm">
       <p className="flex items-center gap-2 font-medium"><AlertTriangle className="size-4" />Données insuffisantes ou à vérifier</p>
-      {missingNames.length > 0 && <p>{incomplete.length} jour(s) incomplet(s) sur la période, du {fr(incomplete[0]!.date)} au {fr(incomplete.at(-1)!.date)} — cours manquants : {missingNames.join(", ")}.</p>}
+      {missingNames.length > 0 && <p>{incomplete.length} jour(s) incomplet(s) sur la période, du {fr(incomplete[0]!.date)} au {fr(incomplete.at(-1)!.date)} — cours ou taux historiques manquants : {missingNames.join(", ")}.</p>}
       {data?.fxIssues.map(i => <p key={i}>{i}</p>)}
       {issues.map(i => <p key={i}>{i}</p>)}
       {registryIssues.map(i => <p key={i}>{i}</p>)}
       {priceIssues.map(i => <p key={i}>{i}</p>)}
+      {data?.checks.filter(c => c.issues.length).map(c => <p key={c.key}>{names.get(c.isin) ?? c.isin} : {c.issues.join(" ")}</p>)}
       {qtyIssues.length > 0 && <p>Quantités reconstituées différentes des positions enregistrées (aucune correction appliquée) : {qtyIssues.join(" ; ")}</p>}
     </div>}
 
