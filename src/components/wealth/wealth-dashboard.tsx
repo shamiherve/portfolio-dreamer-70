@@ -7,6 +7,7 @@ import { useQuotes } from "@/lib/use-quotes";
 import { useWealth } from "@/lib/use-wealth";
 import { useMarket } from "@/lib/use-market";
 import { QuoteStatusPanel } from "./quote-status";
+import { RegistryQuoteReview, useRegistryQuotes } from "./registry-quote-refresh";
 import { WealthEvolution } from "./wealth-evolution";
 import { AdditionalFinancial } from "./additional-financial";
 import { FinancialHistory } from "./financial-history";
@@ -35,6 +36,10 @@ export function WealthDashboard() {
   const quotes = useQuotes(hydrated, Boolean(error), commit);
   const fin = useFinancialRegistry();
   const ledger = useLocalRecord(LEDGER_KEY, emptyLedger, raw => ledgerSchema.parse(raw), "Grand livre illisible.");
+  // One handler for both « Actualiser tous les cours » controls: original positions as before, plus a confirmed proposal for instruments created in Gestion.
+  const regQuotes = useRegistryQuotes({ portfolio, wealth, ready: hydrated && wh && fin.ready && !error && !we && !fin.error, setRegistry: fin.setRegistry });
+  const refreshing = market.busy !== null || quotes.loading || regQuotes.busy;
+  const refreshAll = () => { void quotes.refresh(); void market.refresh(); void regQuotes.request(); };
   const rawWealth = wealth;
   // Real allocation: supports of linked accounts (e.g. Linxea → AV) count once, in memory only; saved data and targets are untouched.
   const snapshot = useMemo(() => buildWealthSnapshot(portfolio, rawWealth, fin.registry, ledger.value, new Date().toISOString().slice(0, 10)), [portfolio, rawWealth, fin.registry, ledger.value]);
@@ -59,9 +64,10 @@ export function WealthDashboard() {
   return <main className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6">
     <header className="flex flex-wrap items-end justify-between gap-2">
       <div><p className="text-xs uppercase tracking-wide text-muted-foreground">Vue globale</p><h1 className="text-2xl font-semibold">Dashboard Patrimonial</h1></div>
-      <div className="flex flex-wrap items-center gap-2"><p className="text-xs text-muted-foreground">Dernière valorisation : {a.lastDate ? new Date(a.lastDate).toLocaleDateString("fr-FR") : "—"}</p><Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => { void quotes.refresh(); void market.refresh(); }} disabled={market.busy !== null || quotes.loading}><RefreshCw className={market.busy !== null || quotes.loading ? "animate-spin" : ""} />Actualiser tous les cours</Button></div>
+      <div className="flex flex-wrap items-center gap-2"><p className="text-xs text-muted-foreground">Dernière valorisation : {a.lastDate ? new Date(a.lastDate).toLocaleDateString("fr-FR") : "—"}</p><Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={refreshAll} disabled={refreshing}><RefreshCw className={refreshing ? "animate-spin" : ""} />Actualiser tous les cours</Button></div>
     </header>
     {(error || we || fin.error || ledger.error) && <p role="alert" className="text-sm text-destructive">{error ?? we ?? fin.error ?? ledger.error}</p>}
+    <RegistryQuoteReview state={regQuotes} wealth={wealth} />
     {a.issues.length > 0 && <div role="alert" className="rounded-md border border-warning/50 bg-warning/10 p-3 text-sm"><p className="flex items-center gap-2 font-medium"><AlertTriangle className="size-4" />Cibles incohérentes — résultats à interpréter avec prudence</p><ul className="ml-6 list-disc">{a.issues.map(i => <li key={i}>{i}</li>)}</ul><Link to="/allocation" className="underline">Consulter les cibles figées</Link></div>}
 
     <section aria-label="Synthèse" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -128,7 +134,7 @@ export function WealthDashboard() {
       <Fold title="Évolution des comptes ajoutés"><FinancialHistory registry={fin.registry} wealth={wealth} events={ledger.value.events} /></Fold>
       <Fold title={`Qualité des données et cours manquants${snapshot.issues.length ? ` (${snapshot.issues.length} alerte${snapshot.issues.length > 1 ? "s" : ""})` : ""}`}>
         {snapshot.issues.map(issue => <p key={issue} role="alert" className="text-sm text-warning">{issue}</p>)}
-        <QuoteStatusPanel portfolio={portfolio} wealth={wealth} busy={market.busy !== null || quotes.loading} message={[market.message, quotes.status].filter(Boolean).join(" ")} onRefresh={() => { void quotes.refresh(); void market.refresh(); }} />
+        <QuoteStatusPanel portfolio={portfolio} wealth={wealth} busy={refreshing} message={[market.message, quotes.status, regQuotes.review ? "Instruments ajoutés dans Gestion : cotations proposées en haut de page, à confirmer." : ""].filter(Boolean).join(" ")} onRefresh={refreshAll} />
       </Fold>
       <Fold title="Informations techniques et dernières actualisations">
         <p className="text-sm">Dernière valorisation : {a.lastDate ? new Date(a.lastDate).toLocaleDateString("fr-FR") : "—"} · Cours ETF vérifiés : {ts(portfolio.quotesCheckedAt)}</p>

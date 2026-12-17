@@ -4,7 +4,7 @@ import type { PriceConvention, ProviderSplit } from "./performance";
 import { parseHistoryFx, readHistoryProvider } from "./history-fetch.server";
 
 /** Read-only historical closes (Yahoo) and ECB FX. Never substitutes another listing. */
-export interface HistoryCheck { key: string; isin: string; symbol: string | null; exchange: string | null; currency: string | null; points: { date: string; close: number }[]; first: string | null; issues: string[]; providerSplits?: string[]; splitEvents?: ProviderSplit[]; priceConvention?: PriceConvention }
+export interface HistoryCheck { key: string; isin: string; symbol: string | null; exchange: string | null; currency: string | null; points: { date: string; close: number }[]; first: string | null; issues: string[]; /** Retrieval time of the latest stored closes (browser cache only); used to tell a final close from a provisional price. */ tail?: { date: string; retrievedAt: string }[]; providerSplits?: string[]; splitEvents?: ProviderSplit[]; priceConvention?: PriceConvention }
 
 type ChartJson = { chart?: { result?: { meta?: { symbol?: string; currency?: string; exchangeName?: string; gmtoffset?: number }; timestamp?: number[]; indicators?: { quote?: { close?: (number | null)[] }[] }; events?: { splits?: Record<string, { date: number; numerator: number; denominator: number }> } }[] } };
 

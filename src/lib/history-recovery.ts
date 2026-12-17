@@ -67,7 +67,7 @@ function mergeObservations(base: readonly CachedObservation[], fetched: readonly
 function priceView(item: Item, c: CachedHistory | null, issues: string[]): HistoryCheck {
   if (!c) return { ...item, exchange: null, currency: null, points: [], first: null, issues };
   const points = c.observations.map(o => ({ date: o.date, close: o.close }));
-  return { key: item.key, isin: item.isin, symbol: c.series.symbol, exchange: c.series.exchange, currency: c.series.currency, points, first: points[0]?.date ?? null, issues, splitEvents: c.series.splitEvents, providerSplits: c.series.splitEvents.map(s => s.date), priceConvention: "unknown" };
+  return { key: item.key, isin: item.isin, symbol: c.series.symbol, exchange: c.series.exchange, currency: c.series.currency, points, first: points[0]?.date ?? null, issues, splitEvents: c.series.splitEvents, providerSplits: c.series.splitEvents.map(s => s.date), priceConvention: "unknown", tail: c.observations.slice(-10).map(o => ({ date: o.date, retrievedAt: o.retrievedAt })) };
 }
 const fr = (iso: string) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`;
 /** Stored data shown after a failed refresh is dated, never presented as today's. */

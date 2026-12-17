@@ -1,0 +1,54 @@
+import type { Portfolio } from "./portfolio";
+import { ETF_ACCOUNT, type Wealth } from "./wealth";
+import { MAX_VARIATION, type FxSnapshot, type IdentityInput, type MarketResult } from "./market";
+import { appendValuation, latestValuation, valuationFromQuote, visibleAccounts, type FinancialInstrument, type FinancialRegistry, type Valuation } from "./financial-registry";
+
+/**
+ * « Actualiser tous les cours » for instruments created in Gestion: the list is read from the registry at each click
+ * (no per-instrument code), quotes go through the unchanged valuationFromQuote checks, and nothing is written before
+ * the user confirms. Original positions keep their own circuit and are never quoted twice.
+ */
+export interface RefreshSkip { instrument: FinancialInstrument; reason: string }
+export function refreshableInstruments(r: FinancialRegistry, p: Portfolio, w: Wealth): { items: FinancialInstrument[]; skipped: RefreshSkip[] } {
+  const accounts = visibleAccounts(r, w); const items: FinancialInstrument[] = []; const skipped: RefreshSkip[] = [];
+  for (const i of r.instruments) {
+    // An entry that only references an original position is refreshed with that position.
+    if (i.legacyRef || i.mode !== "auto" || !i.active || i.quantity <= 0 || !accounts.find(a => a.id === i.accountId)?.active) continue;
+    const original = i.isin && ((i.accountId === ETF_ACCOUNT && p.positions.some(x => x.isin === i.isin)) || w.holdings.some(h => h.isin === i.isin && h.accountId === i.accountId));
+    if (original) { skipped.push({ instrument: i, reason: "déjà actualisé avec la position d’origine du même compte ; aucun second cours demandé." }); continue; }
+    items.push(i);
+  }
+  return { items, skipped };
+}
+export const marketItem = (i: FinancialInstrument): IdentityInput => ({ id: i.id, name: i.name, isin: i.isin, ticker: i.ticker, exchange: i.exchange, currency: i.currency, kind: "quantity", userSymbol: null });
+
+export interface QuoteProposal { instrument: FinancialInstrument; valuation: Valuation; previous: Valuation | null; variation: number | null; flagged: boolean }
+/** One proposal per instrument with a validated quote; an identical quote already recorded for that day is not proposed again. */
+export function proposeValuations(r: FinancialRegistry, items: readonly FinancialInstrument[], results: readonly MarketResult[], fx: FxSnapshot | null, at: string, makeId: () => string) {
+  const proposals: QuoteProposal[] = []; const failures: RefreshSkip[] = []; const unchanged: FinancialInstrument[] = [];
+  for (const instrument of items) {
+    const result = results.find(x => x.id === instrument.id);
+    if (!result) { failures.push({ instrument, reason: "Aucun cours reçu ; dernière valeur conservée." }); continue; }
+    try {
+      const valuation = valuationFromQuote(instrument, result, fx, at, makeId());
+      const previous = latestValuation(r, instrument.id, valuation.date);
+      if (previous?.date === valuation.date && previous.origin === "quote" && previous.value === valuation.value && previous.quote?.price === valuation.quote?.price && previous.quote?.fxRate === valuation.quote?.fxRate) { unchanged.push(instrument); continue; }
+      const before = previous?.origin === "quote" && previous.quote && previous.quote.currency === valuation.quote?.currency ? previous.quote.price : null;
+      const variation = before && valuation.quote ? valuation.quote.price / before - 1 : null;
+      proposals.push({ instrument, valuation, previous, variation, flagged: variation !== null && Math.abs(variation) > MAX_VARIATION });
+    } catch (e) { failures.push({ instrument, reason: e instanceof Error ? e.message : "Cours indisponible ; dernière valeur conservée." }); }
+  }
+  return { proposals, failures, unchanged };
+}
+/** Write boundary: rechecked against the registry as it is now; a same-day valuation is corrected, never duplicated or erased. */
+export function applyProposals(r: FinancialRegistry, confirmed: readonly QuoteProposal[], now: string): FinancialRegistry {
+  let next = r;
+  for (const { instrument, valuation } of confirmed) {
+    const current = next.instruments.find(i => i.id === instrument.id);
+    if (!current || !current.active || current.legacyRef || current.mode !== "auto") throw new Error(`${instrument.name} : instrument modifié depuis la proposition ; relancez l’actualisation.`);
+    if (current.quantity !== instrument.quantity || current.currency !== instrument.currency || current.isin !== instrument.isin) throw new Error(`${instrument.name} : quantité ou identité modifiée depuis la proposition ; relancez l’actualisation.`);
+    const old = latestValuation(next, current.id, valuation.date);
+    next = appendValuation(next, { ...valuation, supersedes: old?.date === valuation.date ? old.id : null }, now);
+  }
+  return next;
+}

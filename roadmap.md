@@ -43,3 +43,4 @@
 
 - [x] Conserver localement (IndexedDB) les cours historiques et taux BCE, actualisation différentielle, moteur commun pour « Actualiser l’historique » et « Actualiser les indices » ; 446 tests, parcours navigateur isolé (première ouverture, réouverture après fermeture, clics).
 - [ ] « Actualiser tous les cours » sur le moteur commun — en attente de l’accord de l’utilisateur : ce bouton écrit les cours actuels dans les positions enregistrées.
+- [x] Instantanés : enregistrement seulement sur clôtures définitives de chaque marché (blocage affiché, nouvelle tentative), instantanés existants jamais modifiés ; « Actualiser tous les cours » propose aussi les instruments de Gestion, avec confirmation ; 465 tests, parcours navigateur isolé sur données fictives.
