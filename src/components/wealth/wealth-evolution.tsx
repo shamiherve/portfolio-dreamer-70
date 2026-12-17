@@ -13,7 +13,9 @@ import { downloadJson } from "@/components/portfolio/target-editor";
 import { eur } from "@/lib/rebalance";
 import type { Portfolio } from "@/lib/portfolio";
 import type { Wealth } from "@/lib/wealth";
-import { periodGain, periodMwr, totalGain, signedEur, signedPct, tone } from "@/lib/performance-display";
+import { periodGain, mwrDetail, totalGain, signedEur, signedPct, tone } from "@/lib/performance-display";
+import { costBasis, gainLines, gainTotals } from "@/lib/cost-basis";
+import { GainDetail, GainSummary } from "@/components/wealth/gain-detail";
 import { resolveHistoryInstruments, unpricedRegistryTrades } from "@/lib/history-instruments";
 import { BENCHMARKS, BENCHMARK_CACHE_HOURS, BENCHMARK_KEY, compareToBenchmarks, registryWindow, type BenchmarkId } from "@/lib/benchmarks";
 import { useFinancialRegistry } from "@/lib/use-financial-registry";
@@ -21,7 +23,7 @@ import { buildAccountHistory } from "@/lib/wealth-snapshot";
 import { curveSplit } from "@/lib/curve-split";
 import { civilDate, guardLines, planSnapshots, readPending, SNAPSHOT_PENDING_KEY, SNAPSHOT_ZONE } from "@/lib/snapshot-guard";
 import { avSeries, combineWithAv } from "@/lib/av-series";
-import { alignSplits, ledgerSplits, buildMoves, finalQuantities, dayBreakdown, PERIODS, reconstruct, SNAPSHOTS_KEY, snapshotsSchema, toEur, upsertSnapshot, windowPerformance, windowStart, type PeriodId, type PricePoint, type Snapshots } from "@/lib/performance";
+import { alignSplits, ledgerSplits, buildMoves, finalQuantities, dayBreakdown, PERIODS, reconstruct, SNAPSHOTS_KEY, snapshotsSchema, toEur, TWR_METHOD, upsertSnapshot, windowPerformance, windowStart, type PeriodId, type PricePoint, type Snapshots } from "@/lib/performance";
 
 type Key = "global" | "pea" | "cto" | "av" | "all";
 // Display order and labels only; every series keeps its existing calculation.
@@ -99,15 +101,18 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
 
   const splits = useMemo(() => ledgerSplits(moves), [moves]);
   const firstHeld = useMemo(() => { const q = new Map<string, number>(); const f = new Map<string, string>(); for (const m of moves) { if (!m.isin || !m.dq) continue; const k = `${m.account}|${m.isin}`; const v = (q.get(k) ?? 0) + m.dq; q.set(k, v); if (v > 1e-9 && !f.has(m.isin)) f.set(m.isin, m.date); } return f; }, [moves]);
-  const { prices, priceIssues } = useMemo(() => {
+  const { prices, native, priceIssues } = useMemo(() => {
     const map = new Map<string, PricePoint[]>();
+    // Closes in the listing currency, kept beside the EUR ones to separate the instrument's own move from the exchange rate.
+    const native = new Map<string, PricePoint[]>();
     const priceIssues: string[] = [];
-    if (!data) return { prices: map, priceIssues };
+    if (!data) return { prices: map, native, priceIssues };
     for (const c of data.checks) {
       const inst = instruments.find(i => i.key === c.key);
       if (!inst || !c.points.length) continue;
       const aligned = alignSplits(c.points, inst.isin, splits, c.splitEvents ?? c.providerSplits ?? [], c.priceConvention ?? "unknown", firstHeld.get(inst.isin) ?? null);
       if (!aligned.available) { map.set(inst.isin, []); priceIssues.push(`${inst.name} : ${aligned.reason}`); continue; }
+      native.set(inst.isin, aligned.points);
       let pts = toEur(aligned.points, inst.currency, data.fx[inst.currency]);
       // Euronext closes already recorded in the browser complete days Yahoo lacks; never override Yahoo.
       if (inst.currency === "EUR") {
@@ -116,12 +121,22 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
       }
       map.set(inst.isin, pts);
     }
-    return { prices: map, priceIssues };
+    return { prices: map, native, priceIssues };
   }, [data, instruments, portfolio.quoteHistory, splits, firstHeld]);
   const names = useMemo(() => new Map(instruments.map(i => [i.isin, i.name])), [instruments]);
   const series = useMemo(() => data ? reconstruct(moves, prices, today(), names, splits) : null, [data, moves, prices, names, splits]);
   const av = useMemo(() => series ? avSeries(series.global.map(p => p.date), registry, events ?? []) : null, [series, registry, events]);
   const ext = useMemo(() => series && av ? { ...series, av, all: combineWithAv(series.global, av) } : null, [series, av]);
+  // Read-only cost basis from the ledger, valued on the curve's own last day: same quantities and closes as the curve.
+  const gains = useMemo(() => {
+    const lastDate = series?.global.at(-1)?.date;
+    if (!series || !events || !data || !lastDate) return null;
+    const costs = costBasis(events, portfolio, names); const day = dayBreakdown(moves, prices, lastDate, splits);
+    const currencies = new Map(instruments.map(i => [i.isin, i.currency]));
+    const account = (id: "pea" | "cto") => { const lines = gainLines(costs[id], day.lines, currencies, native, data.fx); const gain = totalGain(series[id]); return { id, label: id.toUpperCase(), costs: costs[id], lines, gain, totals: gainTotals([costs[id]], lines, gain) }; };
+    const pea = account("pea"), cto = account("cto");
+    return { date: lastDate, pea, cto, global: gainTotals([costs.pea, costs.cto], [...pea.lines, ...cto.lines], totalGain(series.global)) };
+  }, [series, events, data, portfolio, names, moves, prices, native, splits, instruments]);
   const hasAv = Boolean(av?.some(p => p.opened));
   const visibleSeries = SERIES.filter(s => hasAv || ORIGINAL.includes(s.id));
   // Default view: Global (PEA + CTO + AV) as soon as the contract has data, otherwise PEA + CTO.
@@ -189,7 +204,7 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
       for (const date of plan.record) {
         const i = series.global.findIndex(x => x.date === date); const g = series.global[i], p = series.pea[i], c = series.cto[i];
         if (!g || !p || !c || g.value === null || p.value === null || c.value === null || next.items.some(x => x.date === date)) continue;
-        next = upsertSnapshot(next, { date, at: new Date().toISOString(), total: g.value, pea: p.value, cto: c.value, perfGlobal: allPerf.global[i] ?? null, perfPea: allPerf.pea[i] ?? null, perfCto: allPerf.cto[i] ?? null, ...(plan.rates[date]?.length ? { fx: plan.rates[date] } : {}) });
+        next = upsertSnapshot(next, { date, at: new Date().toISOString(), total: g.value, pea: p.value, cto: c.value, perfGlobal: allPerf.global[i] ?? null, perfPea: allPerf.pea[i] ?? null, perfCto: allPerf.cto[i] ?? null, perfMethod: TWR_METHOD, ...(plan.rates[date]?.length ? { fx: plan.rates[date] } : {}) });
         added.push(date);
       }
       if (!added.length) return;
@@ -245,7 +260,10 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
     if (!ext || !perf) return null;
     // Total, invested and cash all come from the same last curve point; never completed with current prices.
     const pts = k === "av" ? ext.av.filter(p => p.opened) : ext[k]; const i0 = pts.findIndex(p => p.date >= (start ?? ""));
-    return { value: pts.at(-1)?.value ?? null, perf: perf[k].at(-1) ?? null, startValue: i0 >= 0 ? pts[i0]!.value : null, gain: start ? periodGain(pts, start) : null, mwr: start ? periodMwr(pts, start) : null, total: totalGain(pts), split: curveSplit(pts.at(-1)) };
+    return { value: pts.at(-1)?.value ?? null, perf: perf[k].at(-1) ?? null, startValue: i0 >= 0 ? pts[i0]!.value : null, gain: start ? periodGain(pts, start) : null, mwr: start ? mwrDetail(pts, start) : null, total: totalGain(pts), split: curveSplit(pts.at(-1)),
+      // Components exist for PEA and CTO (ledger cost basis); the life-insurance contract only has its total gain.
+      totals: !gains ? null : k === "pea" ? gains.pea.totals : k === "cto" ? gains.cto.totals : k === "av" ? null : gains.global,
+      avGain: k === "all" ? totalGain(ext.av.filter(p => p.opened)) : null };
   };
 
   return <section className="space-y-4 rounded-lg border border-border bg-surface p-4" aria-labelledby="evolution-title">
@@ -274,11 +292,10 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
           <p className="text-lg font-semibold tabular-nums">{x?.value === null || x?.value === undefined ? "Valorisation indisponible" : eur(x.value)}</p></div>
         {x?.split && <p className="text-xs text-muted-foreground">Investi : {x.split.invested === null ? "indisponible" : eur(x.split.invested)} · Liquidités non investies : {x.split.cash === null ? "indisponible" : eur(x.split.cash)}</p>}
         <Indicator label="Performance des placements" method="TWR" pct={x?.perf ?? null} amount={x?.gain ?? null} accent="border-l-primary" />
-        <Indicator label="Rendement de mon argent" method="MWR (TRI)" pct={x?.mwr ?? null} amount={x?.gain ?? null} accent="border-l-info" />
-        <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border pt-2"><span className="text-xs text-muted-foreground">Plus-value totale</span>
-          <span className={`font-semibold tabular-nums ${tone(x?.total ?? null)}`}>{x?.total === null || x?.total === undefined ? "Indisponible" : signedEur(x.total)}</span></div>
+        <Indicator label="Rendement de mon argent" method="MWR (TRI)" pct={x?.mwr?.value ?? null} amount={x?.gain ?? null} accent="border-l-info" note={!x?.mwr ? undefined : x.mwr.reason && x.mwr.value === null ? x.mwr.reason : x.mwr.from && x.mwr.to ? `Cumulé du ${fr(x.mwr.from)} au ${fr(x.mwr.to)} (${x.mwr.days} jour${x.mwr.days > 1 ? "s" : ""})${x.mwr.annualized === null ? "" : ` · ${signedPct(x.mwr.annualized)} par an`}` : undefined} />
+        <GainSummary total={x?.total ?? null} totals={x?.totals ?? null} {...(s.id === "all" ? { extra: { label: "Assurance-vie (gain total)", value: x?.avGain ?? null } } : {})} {...(s.id === "av" ? { note: "Détail par support non disponible : contrat suivi par valorisations saisies." } : {})} />
       </div>; })}</div>
-      <p className="text-xs text-muted-foreground">TWR : performance des placements, versements neutralisés (courbe). MWR (TRI) : rendement de votre argent, pondéré par les dates et montants des versements, cumulé sur la période. Gain ou perte de la période = valeur finale − valeur de début − versements nets. Plus-value totale = valeur finale − versements nets depuis le premier mouvement. Une valeur inconnue reste « Indisponible ».</p>
+      <p className="text-xs text-muted-foreground">TWR : performance des placements, versements neutralisés (courbe) ; l’heure d’un versement n’étant pas enregistrée, un versement est compté investi dès le début de sa journée et un retrait à la fin de sa journée. MWR (TRI) : rendement de votre argent, pondéré par les dates et montants des versements, cumulé sur la durée réelle de chaque compte dans la période (un compte ouvert plus tard part de son propre premier versement) ; sans versement ni retrait dans la période, c’est la simple variation de la période. Gain ou perte de la période = valeur finale − valeur de début − versements nets. Gain total depuis l’origine = valeur finale − versements nets depuis le premier mouvement = plus-value latente + plus-value réalisée + dividendes − frais et taxes isolés. Une valeur inconnue reste « Indisponible ».</p>
 
       <p className="text-xs text-muted-foreground">Début : {fr(start)} · Dernière donnée : {fr(last?.date ?? null)} · Dernière clôture non reportée : {fr(lastFresh?.date ?? null)} · Cours récupérés le {data ? new Date(data.at).toLocaleString("fr-FR") : "—"}</p>
       {data?.fxStatus?.filter(x => x.pending && x.lastDate).map(x => <p key={x.currency} className="text-xs text-muted-foreground">Taux BCE {x.currency} : dernier taux publié le {fr(x.lastDate)} ; aucun taux plus récent publié à ce jour (week-end, jour férié ou publication à venir) — ce n’est pas une erreur.</p>)}
@@ -309,7 +326,7 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
       </div>
       {cmp && <p className="text-xs text-muted-foreground">Comparaison en euros, base 100 au début de la période. Trait épais : compte ou portefeuille sélectionné (TWR existant, calculé séparément pour chaque compte et sur PEA + CTO cumulés pour Global, jamais par moyenne ; versements et retraits neutralisés, transferts internes compensés au niveau global). Comptes créés dans Gestion : performance de leurs valorisations datées, indisponible si un flux externe n’est pas documenté. Pointillés : ETF capitalisants cotés en euros représentant chaque indice (dividendes réinvestis, frais de gestion de l’ETF déduits) — {BENCHMARKS.map(b => `${b.label} : ${b.product}, ${b.symbol}, ${b.place}`).join(" ; ")}. Une date manquante reste vide, jamais interpolée. Les indices ne sont jamais intégrés à la valeur du patrimoine ni aux allocations.</p>}
       <p className="text-xs text-muted-foreground">Trait plein : valeurs reconstituées. Points : instantanés réellement enregistrés à l’ouverture de l’application. Les trous correspondent à des jours sans cours suffisants, jamais interpolés. Week-ends et jours fériés : dernière clôture connue, signalée « cours reporté ».</p>
-      <p className="text-xs text-muted-foreground">Méthode : valeur = quantités × clôtures converties en euros (taux BCE) + espèces nettes. Performance pondérée par le temps : versements et retraits neutralisés ; dividendes, frais et taxes inclus. Global calculé sur PEA + CTO cumulés, jamais par moyenne. Solde initial : débute au premier mouvement documenté ({fr(moves[0]?.date ?? null)}) ; avant cette date, aucune donnée.</p>
+      <p className="text-xs text-muted-foreground">Méthode : valeur = quantités × clôtures converties en euros (taux BCE) + espèces nettes. Performance pondérée par le temps : versements et retraits neutralisés (versement compté au début de sa journée, retrait à la fin, l’ordre réel dans la journée étant inconnu) ; dividendes, frais et taxes inclus. Les performances enregistrées dans les instantanés antérieurs à cette règle utilisaient un versement compté en fin de journée : elles sont conservées telles quelles. Global calculé sur PEA + CTO cumulés, jamais par moyenne. Solde initial : débute au premier mouvement documenté ({fr(moves[0]?.date ?? null)}) ; avant cette date, aucune donnée.</p>
     </>}
 
     {(missingNames.length > 0 || issues.length > 0 || registryIssues.length > 0 || priceIssues.length > 0 || qtyIssues.length > 0 || data?.checks.some(c => c.issues.length) || (data?.fxIssues.length ?? 0) > 0) && <div role="alert" className="space-y-1 rounded-md border border-warning/50 bg-warning/10 p-3 text-sm">
@@ -331,6 +348,8 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
             return <tr key={`${a}total`} className="border-t border-border font-semibold"><td className="p-1">{a.toUpperCase()}</td><td className="p-1" colSpan={4}>{miss.length ? `Valeur partielle, incomplète — cours manquant : ${miss.map(l => names.get(l.isin) ?? l.isin).join(", ")}. Le dernier point de la courbe reste vide.` : `Total = dernier point de la courbe (${pt === null ? "—" : eur(pt)})`}</td><td className="p-1 text-right tabular-nums">{miss.length ? `${eur(sum)} (partiel)` : eur(sum)}</td></tr>; })()])}</tbody></table></div>
       <p className="mt-1 text-xs text-muted-foreground">Une ligne absente ici n’est pas dans le grand livre ni dans les transactions ETF de ce navigateur ; des espèces très négatives signalent des achats sans le versement correspondant.</p>
     </details>; })()}
+
+    {gains && <GainDetail accounts={[gains.pea, gains.cto]} date={gains.date} />}
 
     {data && <details className="text-sm"><summary className="cursor-pointer font-medium">Vérification des instruments ({data.checks.length})</summary>
       <div className="mt-2 overflow-x-auto"><table className="w-full text-left text-xs"><thead className="text-muted-foreground"><tr><th className="p-1">Instrument</th><th className="p-1">ISIN</th><th className="p-1">Ticker</th><th className="p-1">Place</th><th className="p-1">Devise</th><th className="p-1">Historique depuis</th><th className="p-1">Points</th><th className="p-1">État</th><th className="p-1">Historique enregistré</th></tr></thead>
@@ -361,12 +380,13 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
   </section>;
 }
 
-function Indicator({ label, method, pct, amount, accent }: { label: string; method: string; pct: number | null; amount: number | null; accent: string }) {
+function Indicator({ label, method, pct, amount, accent, note }: { label: string; method: string; pct: number | null; amount: number | null; accent: string; note?: string | undefined }) {
   return <div className={`rounded-sm border-l-4 ${accent} bg-muted/40 px-2 py-1.5`}>
     <p className="text-xs"><span className="font-medium">{label}</span> <span className="text-muted-foreground">· {method}</span></p>
     <p className="flex flex-wrap items-baseline gap-x-3 tabular-nums">
       <span className={`text-base font-semibold ${tone(pct, 4)}`}>{pct === null ? "Indisponible" : signedPct(pct)}</span>
       <span className={tone(amount)}>{amount === null ? "Gain indisponible" : signedEur(amount)}</span>
     </p>
+    {note && <p className="text-[11px] text-muted-foreground">{note}</p>}
   </div>;
 }

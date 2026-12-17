@@ -149,13 +149,23 @@ export function reconstruct(moves: Move[], prices: Map<string, PricePoint[]>, to
   return out;
 }
 
-/** Time-weighted index: external flows neutralised (treated end of day); unknown days bridged by one sub-period, never interpolated. */
+/**
+ * Time-weighted index, external flows neutralised. The ledger records the day of a movement, not its hour, so one rule is
+ * applied to every day: a net deposit is at work from the start of the day (it is usually invested the same day, and its
+ * purchase costs and price move belong to the whole capital), a net withdrawal leaves at the end of the day.
+ *   deposit F > 0 : day factor = value / (previous value + F)        withdrawal F < 0 : day factor = (value − F) / previous value
+ * The opening day therefore counts (value / first deposit). Unknown days are bridged by one sub-period, never interpolated.
+ * Limit: the real order of a deposit and the day's price move is unknown; values recorded in older snapshots used the
+ * former end-of-day rule and are kept as they were.
+ */
+export const TWR_METHOD = "apports-debut-de-journee" as const;
 export function twrIndex(points: DayPoint[]): (number | null)[] {
-  let index = 1, last: number | null = null, flowSince = 0;
+  let index = 1, last = 0, flowSince = 0;
   return points.map(p => {
     if (p.value === null) { flowSince += p.flow; return null; }
     const flow = flowSince + p.flow; flowSince = 0;
-    if (last !== null && last > 0) index *= (p.value - flow) / last;
+    const base = flow > 0 ? last + flow : last;
+    if (base > 0) index *= (flow > 0 ? p.value : p.value - flow) / base;
     last = p.value; return index;
   });
 }
@@ -207,7 +217,7 @@ export const SNAPSHOTS_KEY = "equilibre.snapshots.v1";
 /** Recorded only when no ECB rate exists for the close date (bank holiday): the last published rate, its real date and an explicit mention. */
 const carriedRateSchema = z.object({ currency: z.string().min(1), rate: z.number().positive().finite(), rateDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), closeDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), basis: z.literal("dernier taux publié") }).strict();
 export type CarriedRate = z.infer<typeof carriedRateSchema>;
-const snapshotSchema = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), at: z.string().datetime(), total: z.number().finite(), pea: z.number().finite(), cto: z.number().finite(), perfPea: z.number().finite().nullable(), perfCto: z.number().finite().nullable(), perfGlobal: z.number().finite().nullable(), fx: z.array(carriedRateSchema).optional() }).strict();
+const snapshotSchema = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), at: z.string().datetime(), total: z.number().finite(), pea: z.number().finite(), cto: z.number().finite(), perfPea: z.number().finite().nullable(), perfCto: z.number().finite().nullable(), perfGlobal: z.number().finite().nullable(), fx: z.array(carriedRateSchema).optional(), /** Absent on snapshots recorded with the former end-of-day rule; they are never recomputed. */ perfMethod: z.literal(TWR_METHOD).optional() }).strict();
 export const snapshotsSchema = z.object({ version: z.literal(1), enabledAt: z.string().datetime(), backupAt: z.string().datetime(), items: z.array(snapshotSchema) }).strict();
 export type Snapshot = z.infer<typeof snapshotSchema>;
 export type Snapshots = z.infer<typeof snapshotsSchema>;

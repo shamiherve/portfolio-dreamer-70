@@ -89,3 +89,42 @@ describe("garde-fous historiques du split Embraer", () => {
     expect(s.cto.find(p => p.date === "2026-11-17")?.value).toBe(53.2);
   });
 });
+
+describe("TWR : versements en début de journée, retraits en fin de journée", () => {
+  const dp = (value: number | null, flow = 0) => ({ date: "", value, flow, missing: [], carried: [], cash: 0 });
+  const last = (pts: ReturnType<typeof dp>[]) => twrIndex(pts).at(-1)!;
+  it("versement sans achat : aucune performance", () => expect(last([dp(1000, 1000), dp(1000), dp(1500, 500)])).toBeCloseTo(1, 12));
+  it("versement suivi d’un achat au cours de clôture : aucune performance", () => {
+    const s = reconstruct([mv("2026-01-05", "pea", { cash: 1000, external: 1000 }), mv("2026-01-06", "pea", { cash: 500, external: 500 }), mv("2026-01-06", "pea", { isin: "X", dq: 5, cash: -500 })], new Map([["X", [{ date: "2026-01-06", close: 100 }]]]), "2026-01-06");
+    expect(twrIndex(s.pea).at(-1)).toBeCloseTo(1, 12);
+  });
+  it("versement suivi d’un achat avec frais : les frais pèsent sur tout le capital du jour", () => {
+    const s = reconstruct([mv("2026-01-05", "pea", { cash: 1000, external: 1000 }), mv("2026-01-06", "pea", { cash: 1000, external: 1000 }), mv("2026-01-06", "pea", { isin: "X", dq: 10, cash: -1010 })], new Map([["X", [{ date: "2026-01-06", close: 100 }]]]), "2026-01-06");
+    expect(twrIndex(s.pea).at(-1)).toBeCloseTo(1990 / 2000, 12);
+  });
+  it("retrait : neutralisé", () => expect(last([dp(1000, 1000), dp(600, -400)])).toBeCloseTo(1, 12));
+  it("dividende : compté dans la performance, pas comme un versement", () => {
+    const s = reconstruct([mv("2026-01-05", "pea", { cash: 1000, external: 1000 }), mv("2026-01-06", "pea", { cash: 10, label: "dividend" })], new Map(), "2026-01-06");
+    expect(twrIndex(s.pea).at(-1)).toBeCloseTo(1.01, 12);
+  });
+  it("plusieurs flux le même jour : flux net de la journée", () => {
+    const s = reconstruct([mv("2026-01-05", "pea", { cash: 1000, external: 1000 }), mv("2026-01-06", "pea", { cash: 300, external: 300 }), mv("2026-01-06", "pea", { cash: -100, external: -100 })], new Map(), "2026-01-06");
+    expect(s.pea.at(-1)!.flow).toBe(200); expect(twrIndex(s.pea).at(-1)).toBeCloseTo(1, 12);
+  });
+  it("versement important par rapport au capital : +1 % du jour reste +1 %", () => expect(last([dp(100, 100), dp(10201, 10000)])).toBeCloseTo(1.01, 12));
+  it("le jour d’ouverture compte : 60 € versés, 59 € en fin de journée", () => expect(last([dp(0), dp(59, 60)])).toBeCloseTo(59 / 60, 12));
+  it("jour inconnu : pont sur une seule sous-période, sans interpolation", () => expect(twrIndex([dp(1000, 1000), dp(null, 500), dp(1650)])).toEqual([1, null, 1.1]));
+  it("PEA, CTO et cumul cohérents : la performance du cumul est la moyenne pondérée par le capital du jour", () => {
+    const moves = [mv("2026-01-05", "pea", { cash: 1000, external: 1000 }), mv("2026-01-05", "pea", { isin: "A", dq: 10, cash: -1000 }), mv("2026-01-05", "cto", { cash: 100, external: 100 }), mv("2026-01-05", "cto", { isin: "B", dq: 1, cash: -100 }),
+      mv("2026-01-06", "cto", { cash: 900, external: 900 }), mv("2026-01-06", "cto", { isin: "B", dq: 9, cash: -900 })];
+    const s = reconstruct(moves, new Map([["A", [{ date: "2026-01-05", close: 100 }, { date: "2026-01-06", close: 110 }]], ["B", [{ date: "2026-01-05", close: 100 }, { date: "2026-01-06", close: 100 }]]]), "2026-01-06");
+    const [pea, cto, global] = [twrIndex(s.pea).at(-1)!, twrIndex(s.cto).at(-1)!, twrIndex(s.global).at(-1)!];
+    expect(pea).toBeCloseTo(1.1, 12); expect(cto).toBeCloseTo(1, 12);
+    expect(global).toBeCloseTo((pea * 1000 + cto * 1000) / 2000, 12);
+  });
+  it("les instantanés déjà enregistrés restent valides et inchangés, sans mention de méthode", () => {
+    const old = { date: "2026-12-07", at: "2026-12-07T08:00:00.000Z", total: 1, pea: 1, cto: 0, perfPea: 0.01, perfCto: null, perfGlobal: 0.01 };
+    const s = upsertSnapshot({ version: 1, enabledAt: "2026-12-01T00:00:00.000Z", backupAt: "2026-12-01T00:00:00.000Z", items: [old] }, { date: "2026-12-08", at: "2026-12-08T22:00:00.000Z", total: 2, pea: 2, cto: 0, perfPea: 0.02, perfCto: null, perfGlobal: 0.02, perfMethod: "apports-debut-de-journee" });
+    expect(s.items[0]).toEqual(old); expect(s.items[1]!.perfMethod).toBe("apports-debut-de-journee");
+  });
+});
