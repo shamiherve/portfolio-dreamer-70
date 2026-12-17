@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { encryptedBackupEnvelopeSchema } from "./encrypted-backup";
+import { fetchRemoteBackupList, type RemoteBackupList } from "./remote-backups";
 
 const REPOSITORY = "shamiherve/equilibre-data";
 const API_VERSION = "2026-03-10";
@@ -409,3 +410,33 @@ export const downloadEncryptedBackupForTest = createServerFn({ method: "POST" })
       return { ok: false, message: error instanceof Error ? `Téléchargement ou validation du fichier chiffré impossible : ${error.message}` : "Téléchargement du fichier chiffré impossible.", downloadedAt };
     }
   });
+
+/** Liste en lecture seule : noms, tailles et dates uniquement ; aucun contenu de sauvegarde n'est demandé à GitHub. */
+export const listRemoteBackups = createServerFn({ method: "GET" }).handler(async (): Promise<RemoteBackupList> => {
+  const checkedAt = new Date().toISOString();
+  const appId = process.env["GITHUB_APP_ID"];
+  const installationId = process.env["GITHUB_INSTALLATION_ID"];
+  const privateKey = process.env["GITHUB_APP_PRIVATE_KEY"];
+  if (!appId || !installationId || !privateKey) {
+    return { ok: false, kind: "configuration", message: "L’accès GitHub n’est pas configuré sur le serveur : la liste ne peut pas être lue.", checkedAt };
+  }
+  let token: string;
+  try {
+    const jwt = await createAppJwt(appId, privateKey);
+    // Seul appel POST : l'échange d'identité auprès de GitHub. Il ne touche pas au dépôt.
+    const response = await fetch(`https://api.github.com/app/installations/${encodeURIComponent(installationId)}/access_tokens`, {
+      method: "POST",
+      headers: writeHeaders(jwt),
+      body: JSON.stringify({}),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) {
+      console.error(`Jeton GitHub refusé [${response.status}]`);
+      return { ok: false, kind: "acces", message: `GitHub a refusé l’identification de l’application (${response.status}).`, checkedAt };
+    }
+    token = z.object({ token: z.string().min(1) }).parse(await response.json()).token;
+  } catch {
+    return { ok: false, kind: "reseau", message: "GitHub n’a pas pu être joint pour l’identification (erreur réseau ou délai dépassé). Rien n’a été modifié.", checkedAt };
+  }
+  return fetchRemoteBackupList((url, init) => fetch(url, init), token);
+});

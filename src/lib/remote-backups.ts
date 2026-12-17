@@ -1,0 +1,204 @@
+import { z } from "zod";
+
+/** Dépôt privé unique des sauvegardes : aucune autre cible n'est jamais interrogée. */
+export const BACKUP_REPOSITORY = "shamiherve/equilibre-data";
+const API_ROOT = `https://api.github.com/repos/${BACKUP_REPOSITORY}`;
+const API_VERSION = "2026-03-10";
+/** Une requête de date par fichier : au-delà, la date du commit reste « non chargée » plutôt que supposée. */
+export const MAX_COMMIT_LOOKUPS = 40;
+
+export type RemoteFileKind = "complete" | "essai" | "chiffree" | "inattendu";
+
+export type RemoteBackupFile = {
+  name: string;
+  path: string;
+  size: number | null;
+  blobSha: string;
+  fileType: string;
+  kind: RemoteFileKind;
+  kindLabel: string;
+  /** Ce qui établit la nature affichée, ou pourquoi elle ne l'est pas. */
+  kindBasis: string;
+  /** Heure UTC inscrite dans le nom par le navigateur qui a créé le fichier. */
+  nameDate: string | null;
+  /** Heure du dernier commit GitHub ayant enregistré ce fichier. */
+  commitDate: string | null;
+  /** Vrai si plusieurs commits touchent ce chemin : le dernier n'est alors pas la création. */
+  commitModified: boolean;
+  commitNote: string | null;
+};
+
+export type RemoteBackupList =
+  | {
+    ok: true;
+    repository: string;
+    checkedAt: string;
+    /** Identité Git de l'état du dépôt lu : identique avant et après une consultation. */
+    treeSha: string | null;
+    empty: boolean;
+    total: number;
+    files: RemoteBackupFile[];
+    latestComplete: { path: string; date: string; source: "commit" | "nom" } | null;
+    truncated: boolean;
+  }
+  | { ok: false; kind: "configuration" | "acces" | "reseau" | "reponse"; message: string; checkedAt: string };
+
+/**
+ * Fichiers dont la nature a été établie hors de cet écran (audit du dépôt du 17/12/2026,
+ * confirmé par l'utilisateur). L'identité Git du contenu doit correspondre : un fichier de
+ * même nom mais de contenu différent n'hérite jamais de la mention.
+ */
+const KNOWN_FILES: ReadonlyArray<{ path: string; blobSha: string; size: number; kind: "complete" | "essai" }> = [
+  { path: "backups/equilibre-v2-2026-12-14-15-35-27.json.enc", blobSha: "02f8b1a6a2ca8a6be0b170af4517a7287c7af7e8", size: 398804, kind: "complete" },
+  { path: "backups/equilibre-v2-2026-12-14-15-29-28.json.enc", blobSha: "df91f06c0c7870711061c7837630ebe8a2a3556b", size: 5040, kind: "essai" },
+];
+
+const BACKUP_NAME = /^equilibre-v2-(\d{4})-(\d{2})-(\d{2})-(\d{2})-(\d{2})-(\d{2})\.json\.enc$/;
+
+/** Date UTC portée par le nom, ou null si le nom ne suit pas le format ou désigne une date impossible. */
+export function nameDate(name: string): string | null {
+  const m = BACKUP_NAME.exec(name);
+  if (!m) return null;
+  const [y, mo, d, h, mi, s] = m.slice(1).map(Number) as [number, number, number, number, number, number];
+  const date = new Date(Date.UTC(y, mo - 1, d, h, mi, s));
+  const valid = date.getUTCFullYear() === y && date.getUTCMonth() === mo - 1 && date.getUTCDate() === d
+    && date.getUTCHours() === h && date.getUTCMinutes() === mi && date.getUTCSeconds() === s;
+  return valid ? date.toISOString() : null;
+}
+
+export function fileType(name: string): string {
+  const lower = name.toLowerCase();
+  if (lower.endsWith(".json.enc")) return "JSON chiffré (.json.enc)";
+  if (lower.endsWith(".json")) return "JSON (.json)";
+  const dot = lower.lastIndexOf(".");
+  return dot > 0 && dot < lower.length - 1 ? `Fichier .${lower.slice(dot + 1)}` : "Sans extension";
+}
+
+export function classifyRemoteFile(path: string, blobSha: string, size: number | null): Pick<RemoteBackupFile, "kind" | "kindLabel" | "kindBasis"> {
+  const known = KNOWN_FILES.find(k => k.path === path);
+  if (known && known.blobSha === blobSha && known.size === size) {
+    return known.kind === "complete"
+      ? { kind: "complete", kindLabel: "Sauvegarde complète", kindBasis: "Établi : fichier identifié lors de l’audit du dépôt du 17/12/2026, contenu inchangé depuis." }
+      : { kind: "essai", kindLabel: "Fichier d’essai", kindBasis: "Établi : essai sur données fictives identifié lors de l’audit du dépôt du 17/12/2026, contenu inchangé depuis." };
+  }
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  if (/^(tests|essais)\//.test(path)) return { kind: "essai", kindLabel: "Fichier d’essai", kindBasis: "Établi par son emplacement : dossier réservé aux essais." };
+  if (path === `backups/${name}` && BACKUP_NAME.test(name)) {
+    return {
+      kind: "chiffree",
+      kindLabel: "Sauvegarde chiffrée · nature non établie",
+      kindBasis: known
+        ? "Même nom qu’un fichier connu, mais contenu différent : la mention connue n’est pas reprise."
+        : "Nom et emplacement d’une sauvegarde de l’application ; son contenu n’est jamais lu, donc essai ou sauvegarde complète non distingués.",
+    };
+  }
+  return { kind: "inattendu", kindLabel: "Fichier inattendu", kindBasis: "Nom ou emplacement différent de ceux produits par l’application." };
+}
+
+const sortDate = (f: RemoteBackupFile) => f.commitDate ?? f.nameDate;
+
+/** De la plus récente à la plus ancienne ; les fichiers sans aucune date connue en dernier, par chemin. */
+export function sortRemoteFiles(files: RemoteBackupFile[]): RemoteBackupFile[] {
+  return [...files].sort((a, b) => {
+    const da = sortDate(a), db = sortDate(b);
+    if (da && db && da !== db) return da < db ? 1 : -1;
+    if (da && !db) return -1;
+    if (!da && db) return 1;
+    return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+  });
+}
+
+const treeSchema = z.object({
+  sha: z.string().optional(),
+  truncated: z.boolean().optional(),
+  tree: z.array(z.object({ path: z.string().min(1), type: z.string(), sha: z.string(), size: z.number().int().nonnegative().optional() })),
+});
+const commitsSchema = z.array(z.object({ commit: z.object({ committer: z.object({ date: z.string() }).nullable().optional(), author: z.object({ date: z.string() }).nullable().optional() }) }));
+
+type Fetch = (url: string, init: { method: "GET"; headers: Record<string, string>; signal?: AbortSignal }) => Promise<Response>;
+
+const headers = (token: string) => ({
+  Accept: "application/vnd.github+json",
+  Authorization: `Bearer ${token}`,
+  "X-GitHub-Api-Version": API_VERSION,
+  "User-Agent": "Equilibre-Backup-List",
+});
+
+async function providerMessage(response: Response) {
+  try {
+    const body = z.object({ message: z.string().max(300).optional() }).parse(await response.json());
+    return body.message ?? "";
+  } catch { return ""; }
+}
+
+const isoOrNull = (value: string | undefined) => {
+  if (!value) return null;
+  const time = Date.parse(value);
+  return Number.isNaN(time) ? null : new Date(time).toISOString();
+};
+
+/**
+ * Lecture seule : uniquement des requêtes GET sur l'arborescence et l'historique du dépôt privé.
+ * Le contenu des fichiers n'est jamais demandé, donc jamais téléchargé ni déchiffré.
+ */
+export async function fetchRemoteBackupList(fetchImpl: Fetch, token: string, now: () => Date = () => new Date()): Promise<RemoteBackupList> {
+  const checkedAt = now().toISOString();
+  const get = (url: string) => fetchImpl(url, { method: "GET", headers: headers(token), signal: AbortSignal.timeout(15000) });
+
+  let response: Response;
+  try { response = await get(`${API_ROOT}/git/trees/HEAD?recursive=1`); }
+  catch { return { ok: false, kind: "reseau", message: "GitHub n’a pas pu être joint (erreur réseau ou délai dépassé). La liste n’a pas été lue ; rien n’a été modifié.", checkedAt }; }
+
+  const emptyList: RemoteBackupList = { ok: true, repository: BACKUP_REPOSITORY, checkedAt, treeSha: null, empty: true, total: 0, files: [], latestComplete: null, truncated: false };
+  if (!response.ok) {
+    const detail = await providerMessage(response);
+    // Un dépôt sans aucun commit répond 409 « Git Repository is empty ».
+    if (response.status === 409) return emptyList;
+    if (response.status === 401 || response.status === 403) return { ok: false, kind: "acces", message: `Accès refusé par GitHub (${response.status})${detail ? ` : ${detail}` : ""}. Vérifiez que l’application GitHub est toujours installée sur le dépôt privé.`, checkedAt };
+    if (response.status === 404) return { ok: false, kind: "acces", message: "Dépôt privé introuvable ou inaccessible pour l’application GitHub (404).", checkedAt };
+    return { ok: false, kind: "reponse", message: `GitHub a répondu avec le statut ${response.status}${detail ? ` : ${detail}` : ""}.`, checkedAt };
+  }
+
+  let tree: z.infer<typeof treeSchema>;
+  try { tree = treeSchema.parse(await response.json()); }
+  catch { return { ok: false, kind: "reponse", message: "Réponse de GitHub illisible : la liste n’a pas pu être établie.", checkedAt }; }
+
+  const blobs = tree.tree.filter(entry => entry.type === "blob");
+  if (!blobs.length) return { ...emptyList, treeSha: tree.sha ?? null, truncated: tree.truncated ?? false };
+
+  const base = blobs.map((entry): RemoteBackupFile => {
+    const name = entry.path.slice(entry.path.lastIndexOf("/") + 1);
+    const size = entry.size ?? null;
+    return {
+      name, path: entry.path, size, blobSha: entry.sha, fileType: fileType(name),
+      ...classifyRemoteFile(entry.path, entry.sha, size),
+      nameDate: nameDate(name), commitDate: null, commitModified: false, commitNote: null,
+    };
+  });
+
+  // Les fichiers les plus récents d'après leur nom d'abord, pour que la limite touche les plus anciens.
+  const ordered = sortRemoteFiles(base);
+  const files = await Promise.all(ordered.map(async (file, index): Promise<RemoteBackupFile> => {
+    if (index >= MAX_COMMIT_LOOKUPS) return { ...file, commitNote: "Date du commit non chargée (liste longue)." };
+    try {
+      // Deux commits demandés : un second prouve que le fichier a été modifié après sa création
+      // (l'en-tête de pagination de GitHub annonce une page suivante même quand elle est vide).
+      const r = await get(`${API_ROOT}/commits?path=${encodeURIComponent(file.path)}&per_page=2`);
+      if (!r.ok) return { ...file, commitNote: `Date du commit indisponible (GitHub ${r.status}).` };
+      const commits = commitsSchema.parse(await r.json());
+      const first = commits[0];
+      const date = isoOrNull(first?.commit.committer?.date ?? first?.commit.author?.date);
+      if (!date) return { ...file, commitNote: "Date du commit indisponible." };
+      return { ...file, commitDate: date, commitModified: commits.length > 1 };
+    } catch { return { ...file, commitNote: "Date du commit indisponible (erreur réseau)." }; }
+  }));
+
+  const sorted = sortRemoteFiles(files);
+  const complete = sorted.find(f => f.kind === "complete" && sortDate(f));
+  return {
+    ok: true, repository: BACKUP_REPOSITORY, checkedAt, treeSha: tree.sha ?? null, empty: false,
+    total: sorted.length, files: sorted,
+    latestComplete: complete ? (complete.commitDate ? { path: complete.path, date: complete.commitDate, source: "commit" } : { path: complete.path, date: complete.nameDate as string, source: "nom" }) : null,
+    truncated: tree.truncated ?? false,
+  };
+}
