@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { AlertTriangle, RefreshCw } from "lucide-react";
+import { AlertTriangle, ChevronDown, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { fetchHistory, type HistoryCheck } from "@/lib/history-prices.functions";
 import { recoverHistory, type HistoryResult } from "@/lib/history-recovery";
@@ -42,6 +42,7 @@ const pct = (n: number | null) => n === null ? "—" : `${n >= 0 ? "+" : ""}${(n
 
 export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; wealth: Wealth }) {
   const [shown, setShown] = useState<Key[]>(["global"]);
+  const [expandedDetails, setExpandedDetails] = useState<Partial<Record<Key, boolean>>>({});
   const shownTouched = useRef(false);
   const [mode, setMode] = useState<"value" | "perf">("value");
   const [period, setPeriod] = useState<PeriodId>("all");
@@ -287,13 +288,21 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
     {data?.notes?.map(n => <p key={n} role="status" className="text-sm text-warning">{n}</p>)}
 
     {series && <>
-      <div className="grid gap-3 text-sm md:grid-cols-2 xl:grid-cols-3">{visibleSeries.filter(s => shown.includes(s.id)).map(s => { const x = summary(s.id); return <div key={s.id} className="space-y-2 rounded-md border border-border p-3">
+      <div className="grid items-start gap-3 text-sm md:grid-cols-2 xl:grid-cols-3">{visibleSeries.filter(s => shown.includes(s.id)).map(s => { const x = summary(s.id); const expanded = expandedDetails[s.id] === true; return <div key={s.id} data-testid={`performance-card-${s.id}`} className="min-w-0 space-y-2 rounded-md border border-border p-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2"><p className="text-xs text-muted-foreground">{s.label}</p>
           <p className="text-lg font-semibold tabular-nums">{x?.value === null || x?.value === undefined ? "Valorisation indisponible" : eur(x.value)}</p></div>
         {x?.split && <p className="text-xs text-muted-foreground">Investi : {x.split.invested === null ? "indisponible" : eur(x.split.invested)} · Liquidités non investies : {x.split.cash === null ? "indisponible" : eur(x.split.cash)}</p>}
         <Indicator label="Performance des placements" method="TWR" pct={x?.perf ?? null} amount={x?.gain ?? null} accent="border-l-primary" />
         <Indicator label="Rendement de mon argent" method="MWR (TRI)" pct={x?.mwr?.value ?? null} amount={x?.gain ?? null} accent="border-l-info" note={!x?.mwr ? undefined : x.mwr.reason && x.mwr.value === null ? x.mwr.reason : x.mwr.from && x.mwr.to ? `Cumulé du ${fr(x.mwr.from)} au ${fr(x.mwr.to)} (${x.mwr.days} jour${x.mwr.days > 1 ? "s" : ""})${x.mwr.annualized === null ? "" : ` · ${signedPct(x.mwr.annualized)} par an`}` : undefined} />
-        <GainSummary total={x?.total ?? null} totals={x?.totals ?? null} {...(s.id === "all" ? { extra: { label: "Assurance-vie (gain total)", value: x?.avGain ?? null } } : {})} {...(s.id === "av" ? { note: "Détail par support non disponible : contrat suivi par valorisations saisies." } : {})} />
+        <button type="button" aria-expanded={expanded} aria-controls={`performance-details-${s.id}`} onClick={() => setExpandedDetails(current => ({ ...current, [s.id]: !current[s.id] }))} className="flex min-h-9 items-center gap-1.5 rounded-sm text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+          {expanded ? "Masquer les détails" : "Voir les détails"}
+          <ChevronDown aria-hidden="true" className={`size-3.5 shrink-0 transition-transform duration-200 motion-reduce:transition-none ${expanded ? "rotate-180" : ""}`} />
+        </button>
+        <div id={`performance-details-${s.id}`} aria-hidden={!expanded} inert={!expanded} className={`grid transition-[grid-template-rows,visibility] duration-200 ease-in-out motion-reduce:transition-none ${expanded ? "visible grid-rows-[1fr]" : "invisible grid-rows-[0fr]"}`}>
+          <div className="min-h-0 overflow-hidden">
+            <GainSummary total={x?.total ?? null} totals={x?.totals ?? null} {...(s.id === "all" ? { extra: { label: "Assurance-vie (gain total)", value: x?.avGain ?? null } } : {})} {...(s.id === "av" ? { note: "Détail par support non disponible : contrat suivi par valorisations saisies." } : {})} />
+          </div>
+        </div>
       </div>; })}</div>
       <p className="text-xs text-muted-foreground">TWR : performance des placements, versements neutralisés (courbe) ; l’heure d’un versement n’étant pas enregistrée, un versement est compté investi dès le début de sa journée et un retrait à la fin de sa journée. MWR (TRI) : rendement de votre argent, pondéré par les dates et montants des versements, cumulé sur la durée réelle de chaque compte dans la période (un compte ouvert plus tard part de son propre premier versement) ; sans versement ni retrait dans la période, c’est la simple variation de la période. Gain ou perte de la période = valeur finale − valeur de début − versements nets. Gain total depuis l’origine = valeur finale − versements nets depuis le premier mouvement = plus-value latente + plus-value réalisée + dividendes − frais et taxes isolés. Une valeur inconnue reste « Indisponible ».</p>
 
