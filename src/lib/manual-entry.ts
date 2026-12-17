@@ -116,7 +116,7 @@ export function journalChanges(j: JournalEntry) {
   const fields: [keyof LedgerEvent, string][] = [["accountId", "Compte"], ["type", "Type"], ["operationDate", "Date"], ["instrumentName", "Instrument"], ["quantity", "Quantité"], ["executionPrice", "Prix"], ["amount", "Montant brut"], ["fees", "Frais"], ["splitRatio", "Ratio"]];
   return fields.filter(([k]) => JSON.stringify(j.before![k]) !== JSON.stringify(j.after![k])).map(([k, label]) => ({ label, before: j.before![k], after: j.after![k] }));
 }
-/** Adds, replaces or deletes one manual event in the existing ledger; imported events are never touched. Returns pruned stale snapshot count. */
+/** Adds, replaces or deletes one manual event in the existing ledger; imported events are never touched. Returns the pruned stale snapshot count, and the count kept on purpose for a tax. */
 export function writeManualChange(storage: LocalStorageAccess, change: { add?: LedgerEvent; remove?: string }, expected: Record<string, string | null>) {
   const safety = readCompleteBackup(storage);
   const before = readLedger(storage);
@@ -152,11 +152,14 @@ export function writeManualChange(storage: LocalStorageAccess, change: { add?: L
   if (JSON.stringify(state.w) !== JSON.stringify(safety.backup.wealth)) values[WEALTH_KEY] = JSON.stringify(state.w);
   if (JSON.stringify(state.r) !== JSON.stringify(safety.backup.financialRegistry ?? emptyRegistry())) values[REGISTRY_KEY] = JSON.stringify(state.r);
   const snaps = safety.backup.snapshots;
-  const kept = snaps && from ? snaps.items.filter(i => i.date < from) : snaps?.items;
+  // User decision (17/12/2026): an entry that is and stays a tax never removes a recorded snapshot; every other change keeps the rule.
+  const taxOnly = [removed, add].every(e => !e || e.type === "tax");
+  const stale = snaps && from ? snaps.items.filter(i => i.date >= from).length : 0;
+  const kept = snaps && from && !taxOnly ? snaps.items.filter(i => i.date < from) : snaps?.items;
   const pruned = snaps && kept ? snaps.items.length - kept.length : 0;
   if (pruned) values[SNAPSHOTS_KEY] = JSON.stringify({ ...snaps, items: kept });
   atomicLocalWrite(storage, values, safety.content, expected);
-  return { safety, pruned };
+  return { safety, pruned, preserved: taxOnly ? stale : 0 };
 }
 /** Recorded daily snapshots on/after a changed date no longer match the ledger: drop them (today's is re-recorded on next visit). */
 export function pruneSnapshots(storage: LocalStorageAccess, from: string) {

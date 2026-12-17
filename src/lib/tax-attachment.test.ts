@@ -7,6 +7,7 @@ import { parseRestoration, readCompleteBackup, restoreBackup, snapshot } from ".
 import type { LocalStorageAccess } from "./local-transaction";
 import { buildDraft, emptyInput, writeManualChange, type ManualInput } from "./manual-entry";
 import { costBasis } from "./cost-basis";
+import { SNAPSHOTS_KEY } from "./performance";
 
 /** Fictitious data only: two PEA securities and three imported taxes shaped like the historical ones. */
 const now = "2026-12-17T12:00:00.000Z";
@@ -120,5 +121,21 @@ describe("Taxe : rattachement facultatif à un instrument", () => {
     restoreBackup(fresh, parseRestoration(oldFile));
     expect(readLedger(fresh).events).toEqual(readLedger(old).events);
     expect(Object.keys(JSON.parse(file).ledger.events.at(-1)).sort()).toEqual(Object.keys(JSON.parse(oldFile).ledger.events[0]).sort());
+  });
+  it("instantanés : une taxe antidatée n'en retire aucun, à la création, à la correction comme à la suppression ; les autres opérations gardent la règle", () => {
+    const s = store();
+    const snaps = JSON.stringify({ version: 1, enabledAt: now, backupAt: now, items: ["2026-01-10", "2026-03-10", "2026-12-17"].map(date => ({ date, at: now, total: 1, pea: 1, cto: 0, perfPea: null, perfCto: null, perfGlobal: null })) });
+    s.setItem(SNAPSHOTS_KEY, snaps);
+    const d = draft(s, { date: "2026-03-05", instrumentId: idA });
+    expect(writeManualChange(s, { add: d.event! }, snapshot(s))).toMatchObject({ pruned: 0, preserved: 2 });
+    expect(s.getItem(SNAPSHOTS_KEY)).toBe(snaps);
+    const moved = draft(s, { date: "2026-01-06", instrumentId: "" }, d.event!.id);
+    expect(writeManualChange(s, { remove: d.event!.id, add: moved.event! }, snapshot(s)).pruned).toBe(0);
+    expect(writeManualChange(s, { remove: d.event!.id }, snapshot(s)).pruned).toBe(0);
+    expect(s.getItem(SNAPSHOTS_KEY)).toBe(snaps);
+    const t2 = add(s, { date: "2026-03-05" });
+    const fee = buildDraft({ ...tax({ date: "2026-03-05" }), type: "fee" }, { portfolio, wealth, events: readLedger(s).events, id: t2.id, now, replacing: t2.id });
+    expect(writeManualChange(s, { remove: t2.id, add: fee.event! }, snapshot(s))).toMatchObject({ pruned: 2, preserved: 0 });
+    expect(JSON.parse(s.getItem(SNAPSHOTS_KEY)!).items.map((i: { date: string }) => i.date)).toEqual(["2026-01-10"]);
   });
 });

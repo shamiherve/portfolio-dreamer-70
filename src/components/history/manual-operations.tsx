@@ -34,8 +34,8 @@ export function ManualOperations({ data, expected, onSaved }: { data: CompleteBa
     if (!expected) return; setError("");
     try {
       const backup = readCompleteBackup(localStorage); downloadJson(backup.content, backup.filename);
-      const { pruned } = writeManualChange(localStorage, change, expected);
-      setMessage(`${done} Sauvegarde complète téléchargée. Vues et courbes actualisées depuis les données partagées${pruned ? ` ; ${pruned} instantané(s) devenu(s) obsolète(s) retiré(s)` : ""}.`);
+      const { pruned, preserved } = writeManualChange(localStorage, change, expected);
+      setMessage(`${done} Sauvegarde complète téléchargée. Vues et courbes actualisées depuis les données partagées${pruned ? ` ; ${pruned} instantané(s) devenu(s) obsolète(s) retiré(s)` : ""}${preserved ? ` ; ${preserved} instantané(s) enregistré(s) depuis cette date conservé(s) tel(s) quel(s), sans cette taxe` : ""}.`);
       setOpen(false); setEditing(null); setDeleting(null); setForm(emptyInput()); setConfirmed(false); onSaved();
     } catch (e) { setError(e instanceof Error ? e.message : "Enregistrement refusé."); }
   };
