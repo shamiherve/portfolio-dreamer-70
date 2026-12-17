@@ -81,14 +81,14 @@ describe("lots historiques isolés", () => {
     expect(reconstruct(moves, prices, points.at(-1)!.date).global.filter(p => p.value === null)).toHaveLength(141);
   });
   it("récupère 18 instruments en 20 requêtes, sépare USD/CHF et ne reprend que leurs échecs", async () => {
-    const eighteen: HistoryRequest["items"] = [
+    const eighteen: HistoryRequest["items"] = ([
       ["FR0007052782", null, "EUR"], ["FR0000120271", "TTE.PA", "EUR"], ["FR0000124141", "VIE.PA", "EUR"],
       ["FR0011550193", "ETZ.PA", "EUR"], ["FR0000120073", "AI.PA", "EUR"], ["FR0011550185", null, "EUR"],
       ["US29082A1079", "EMBJ", "USD"], ["FR0013412020", null, "EUR"], ["FR0013411980", null, "EUR"],
       ["US0846707026", "BRK-B", "USD"], ["NL00150001Q9", "STLAP.PA", "EUR"], ["US5949181045", "MSFT", "USD"],
       ["US92826C8394", "V", "USD"], ["US98419M1009", "XYL", "USD"], ["IE00B4ND3602", "IGLN.L", "USD"],
       ["US9311421039", "WMT", "USD"], ["US7427181091", "PG", "USD"], ["CH0038863350", "NESN.SW", "CHF"],
-    ].map(([isin, symbol, currency]) => ({ key: isin, isin, symbol, currency }));
+    ] as [string, string | null, string][]).map(([isin, symbol, currency]) => ({ key: isin, isin, symbol, currency }));
     const completed = new Map<string, HistoryResult>(); const published: HistoryResult[] = []; const calls: HistoryRequest[] = [];
     let fail = true;
     const fetcher = async (request: HistoryRequest): Promise<HistoryResult> => {
@@ -135,12 +135,12 @@ describe("lots historiques isolés", () => {
     ];
     const before = JSON.stringify([...embraer, ...gold]);
     const selected = [items[0]!, { key: "gold", isin: "IE00B4ND3602", symbol: "IGLN.L", currency: "USD" }];
-    let latest: HistoryResult | null = null;
+    const seen: HistoryResult[] = [];
     await recoverHistory(selected, "2026-07-29", "2026-12-17", new Map(), async request => ({
       ...empty(), checks: request.items.map(i => ({ ...i, exchange: "TEST", points: i.isin === "US29082A1079" ? [{ date: "2026-07-29", close: 67.66 }, { date: "2026-11-13", close: 78.73 }, { date: "2026-11-17", close: 18.9 }] : [{ date: "2026-12-01", close: 100 }], first: "2026-07-29", issues: [], splitEvents: i.isin === "US29082A1079" ? [{ date: "2026-11-16", numerator: 4, denominator: 1 }] : [], priceConvention: "unknown" })),
       fx: request.currencies?.includes("USD") ? { USD: [{ date: "2026-11-13", close: 1.1 }, { date: "2026-11-17", close: 1.1 }, { date: "2026-12-01", close: 1.1 }] } : {},
-    }), d => { latest = d; });
-    const check = latest!.checks.find(c => c.isin === "US29082A1079")!;
+    }), d => { seen.push(d); });
+    const check = seen.at(-1)!.checks.find(c => c.isin === "US29082A1079")!;
     const aligned = alignSplits(check.points, check.isin, ledgerSplits(embraer), check.splitEvents ?? [], "unknown", "2026-07-29");
     expect(aligned.available).toBe(true); expect(aligned.points).toEqual(check.points);
     expect(finalQuantities(embraer).get("cto|US29082A1079")).toBe(4);
