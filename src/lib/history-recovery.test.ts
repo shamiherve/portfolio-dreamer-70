@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { historyPeriods, mergeHistory, recoverHistory, type HistoryRequest, type HistoryResult } from "./history-recovery";
-import { addDays, dayBreakdown, reconstruct, toEur, twrIndex, type Move } from "./performance";
+import { addDays, alignSplits, dayBreakdown, finalQuantities, ledgerSplits, reconstruct, toEur, twrIndex, type Move } from "./performance";
 
 const items = [
   { key: "emb", isin: "US29082A1079", symbol: "EMBJ", currency: "USD" },
@@ -42,7 +42,7 @@ describe("lots historiques isolés", () => {
     const fetcher = async (request: HistoryRequest) => { calls.push(request); if (fail && request.from === "2026-11-01" && request.items.some(i => i.key === "wmt")) throw new TypeError("network"); return result(request); };
     await recoverHistory(items, "2026-11-01", "2026-12-17", completed, fetcher, d => published.push(d));
     const partial = published.at(-1)!;
-    expect(partial.checks.filter(c => c.points.length).map(c => c.symbol)).toEqual(["EMBJ", "XYL", "PG", "WMT"]);
+    expect(partial.checks.filter(c => c.points.length).map(c => c.symbol)).toEqual(["EMBJ", "XYL", "PG"]);
     expect(partial.checks.find(c => c.key === "wmt")!.issues.join()).toContain("Erreur réseau");
     const saved = partial.checks.find(c => c.key === "emb")!.points;
     calls.length = 0; fail = false;
@@ -50,12 +50,13 @@ describe("lots historiques isolés", () => {
     expect(calls.filter(c => c.from === "2026-11-01")).toHaveLength(1);
     expect(published.at(-1)!.checks.every(c => !c.issues.length)).toBe(true);
     expect(published.at(-1)!.checks.find(c => c.key === "emb")!.points).toEqual(saved);
-    expect(published.at(-1)!.checks.find(c => c.key === "wmt")!.points).toHaveLength(2);
+    expect(published.at(-1)!.checks.find(c => c.key === "wmt")!.points).toHaveLength(1);
   });
   it("conserve les taux déjà obtenus lors d'un nouvel échec BCE", async () => {
     const completed = new Map<string, HistoryResult>(); const published: HistoryResult[] = [];
     await recoverHistory(items, "2026-12-01", "2026-12-17", completed, async r => result(r), d => published.push(d));
     const before = published.at(-1)!.fx;
+    for (const [key, value] of completed) completed.set(key, { ...value, at: "2026-12-16T16:00:00.000Z" });
     await recoverHistory(items, "2026-12-01", "2026-12-17", completed, async r => { if (r.currencies) throw new TypeError("network"); return result(r); }, d => published.push(d));
     expect(published.at(-1)!.fx).toEqual(before);
     expect(published.at(-1)!.fxIssues.join()).toContain("Taux BCE USD : erreur réseau");
@@ -78,5 +79,72 @@ describe("lots historiques isolés", () => {
     // A partial recovery cannot manufacture the still-missing observations or returns.
     prices.set("USD", toEur(points, "USD", [{ date: points.at(-1)!.date, close: 1.1 }]));
     expect(reconstruct(moves, prices, points.at(-1)!.date).global.filter(p => p.value === null)).toHaveLength(141);
+  });
+  it("récupère 18 instruments en 20 requêtes, sépare USD/CHF et ne reprend que leurs échecs", async () => {
+    const eighteen: HistoryRequest["items"] = [
+      ["FR0007052782", null, "EUR"], ["FR0000120271", "TTE.PA", "EUR"], ["FR0000124141", "VIE.PA", "EUR"],
+      ["FR0011550193", "ETZ.PA", "EUR"], ["FR0000120073", "AI.PA", "EUR"], ["FR0011550185", null, "EUR"],
+      ["US29082A1079", "EMBJ", "USD"], ["FR0013412020", null, "EUR"], ["FR0013411980", null, "EUR"],
+      ["US0846707026", "BRK-B", "USD"], ["NL00150001Q9", "STLAP.PA", "EUR"], ["US5949181045", "MSFT", "USD"],
+      ["US92826C8394", "V", "USD"], ["US98419M1009", "XYL", "USD"], ["IE00B4ND3602", "IGLN.L", "USD"],
+      ["US9311421039", "WMT", "USD"], ["US7427181091", "PG", "USD"], ["CH0038863350", "NESN.SW", "CHF"],
+    ].map(([isin, symbol, currency]) => ({ key: isin, isin, symbol, currency }));
+    const completed = new Map<string, HistoryResult>(); const published: HistoryResult[] = []; const calls: HistoryRequest[] = [];
+    let fail = true;
+    const fetcher = async (request: HistoryRequest): Promise<HistoryResult> => {
+      calls.push(request);
+      if (fail && (request.items.some(i => i.key === "US7427181091") || request.currencies?.includes("CHF"))) throw new TypeError("network");
+      return { ...empty(), checks: request.items.map(i => ({ ...i, exchange: "TEST", points: [{ date: request.from, close: 100 }], first: request.from, issues: [], priceConvention: "unknown" })), fx: Object.fromEntries((request.currencies ?? []).map(c => [c, [{ date: request.from, close: 1.25 }]])) };
+    };
+    await recoverHistory(eighteen, "2026-01-29", "2026-12-17", completed, fetcher, d => published.push(d));
+    expect(calls).toHaveLength(20);
+    expect(calls.every(r => r.items.length <= 1 && (r.currencies?.length ?? 0) <= 1)).toBe(true);
+    const partial = published.at(-1)!;
+    expect(partial.checks).toHaveLength(18);
+    expect(partial.checks.filter(c => c.points.length)).toHaveLength(17);
+    expect(partial.fx["USD"]).toHaveLength(1); expect(partial.fx["CHF"]).toBeUndefined();
+    expect(partial.fxIssues.join()).toContain("CHF"); expect(partial.fxIssues.join()).not.toContain("USD");
+    const moves: Move[] = [
+      { date: "2026-01-29", account: "pea", isin: "FR0000120271", dq: 1, cash: 0, external: 0, label: "buy" },
+      { date: "2026-01-29", account: "cto", isin: "US7427181091", dq: 1, cash: 0, external: 0, label: "buy" },
+      { date: "2026-01-29", account: "cto", isin: "US9311421039", dq: 1, cash: 0, external: 0, label: "buy" },
+    ];
+    const prices = new Map(partial.checks.filter(c => c.points.length).map(c => [c.isin, toEur(c.points, c.currency ?? "EUR", partial.fx[c.currency ?? "EUR"])]));
+    const breakdown = dayBreakdown(moves, prices, "2026-01-29");
+    expect(breakdown.lines.find(l => l.isin === "FR0000120271")?.value).toBe(100);
+    expect(breakdown.lines.find(l => l.isin === "US9311421039")?.value).toBe(80);
+    expect(breakdown.lines.find(l => l.isin === "US7427181091")?.value).toBeNull();
+    expect(reconstruct(moves, prices, "2026-01-29").global[0]?.value).toBeNull();
+    fail = false; calls.length = 0;
+    await recoverHistory(eighteen, "2026-01-29", "2026-12-17", completed, fetcher, d => published.push(d));
+    expect(calls).toHaveLength(2);
+    expect(calls.some(r => r.items.some(i => i.key === "US7427181091"))).toBe(true);
+    expect(calls.some(r => r.currencies?.includes("CHF"))).toBe(true);
+    const recovered = published.at(-1)!;
+    expect(recovered.checks.every(c => c.points.length === 1 && !c.issues.length)).toBe(true);
+    expect(recovered.fx["USD"]).toHaveLength(1); expect(recovered.fx["CHF"]).toHaveLength(1); expect(recovered.fxIssues).toEqual([]);
+  });
+  it("conserve le split Embraer 1 → 4 et les deux achats Gold ETC sans modifier les mouvements", async () => {
+    const embraer: Move[] = [
+      { date: "2026-07-29", account: "cto", isin: "US29082A1079", dq: 1, cash: 0, external: 0, label: "buy" },
+      { date: "2026-11-16", account: "cto", isin: "US29082A1079", dq: 3, cash: 0, external: 0, label: "split" },
+    ];
+    const gold: Move[] = [
+      { date: "2026-11-16", account: "cto", isin: "IE00B4ND3602", dq: 1, cash: 0, external: 0, label: "buy" },
+      { date: "2026-12-01", account: "cto", isin: "IE00B4ND3602", dq: 1, cash: 0, external: 0, label: "buy" },
+    ];
+    const before = JSON.stringify([...embraer, ...gold]);
+    const selected = [items[0]!, { key: "gold", isin: "IE00B4ND3602", symbol: "IGLN.L", currency: "USD" }];
+    let latest: HistoryResult | null = null;
+    await recoverHistory(selected, "2026-07-29", "2026-12-17", new Map(), async request => ({
+      ...empty(), checks: request.items.map(i => ({ ...i, exchange: "TEST", points: i.isin === "US29082A1079" ? [{ date: "2026-07-29", close: 67.66 }, { date: "2026-11-13", close: 78.73 }, { date: "2026-11-17", close: 18.9 }] : [{ date: "2026-12-01", close: 100 }], first: "2026-07-29", issues: [], splitEvents: i.isin === "US29082A1079" ? [{ date: "2026-11-16", numerator: 4, denominator: 1 }] : [], priceConvention: "unknown" })),
+      fx: request.currencies?.includes("USD") ? { USD: [{ date: "2026-11-13", close: 1.1 }, { date: "2026-11-17", close: 1.1 }, { date: "2026-12-01", close: 1.1 }] } : {},
+    }), d => { latest = d; });
+    const check = latest!.checks.find(c => c.isin === "US29082A1079")!;
+    const aligned = alignSplits(check.points, check.isin, ledgerSplits(embraer), check.splitEvents ?? [], "unknown", "2026-07-29");
+    expect(aligned.available).toBe(true); expect(aligned.points).toEqual(check.points);
+    expect(finalQuantities(embraer).get("cto|US29082A1079")).toBe(4);
+    expect(finalQuantities(gold).get("cto|IE00B4ND3602")).toBe(2);
+    expect(JSON.stringify([...embraer, ...gold])).toBe(before);
   });
 });

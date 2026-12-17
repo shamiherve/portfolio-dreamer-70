@@ -36,26 +36,25 @@ export function historyPeriods(from: string, to: string) {
   return periods;
 }
 
-/** Independent small requests; retain successful old periods and retry failed / current ones. Memory only. */
+/** One bounded request per instrument and currency: no monthly fan-out or shared FX failure. Memory only. */
 export async function recoverHistory(items: HistoryRequest["items"], from: string, to: string, completed: Map<string, HistoryResult>, fetcher: (request: HistoryRequest) => Promise<HistoryResult>, publish: (data: HistoryResult) => void) {
-  const tasks: { key: string; request: HistoryRequest; current: boolean }[] = [];
-  for (const period of historyPeriods(from, to)) {
-    for (let i = 0; i < items.length; i += 3) {
-      const request = { ...period, items: items.slice(i, i + 3), includeFx: false };
-      tasks.push({ key: JSON.stringify(request), request, current: period.to === to });
-    }
-    const currencies = [...new Set(items.map(i => i.currency).filter(c => c !== "EUR"))];
-    if (currencies.length) {
-      const request = { ...period, items: [], currencies };
-      tasks.push({ key: JSON.stringify(request), request, current: period.to === to });
-    }
+  const tasks: { key: string; request: HistoryRequest }[] = [];
+  for (const instrument of items) {
+    const request: HistoryRequest = { from, to, items: [instrument], includeFx: false };
+    tasks.push({ key: JSON.stringify(request), request });
+  }
+  for (const currency of [...new Set(items.map(i => i.currency).filter(c => c !== "EUR"))]) {
+    const request: HistoryRequest = { from, to, items: [], currencies: [currency] };
+    tasks.push({ key: JSON.stringify(request), request });
   }
   let index = 0;
   await Promise.all(Array.from({ length: Math.min(3, tasks.length) }, async () => {
     while (index < tasks.length) {
       const task = tasks[index++]!;
       const old = completed.get(task.key);
-      if (!task.current && old && !old.fxIssues.length && old.checks.every(c => !c.issues.length)) continue;
+      const complete = old && !old.fxIssues.length && old.checks.every(c => !c.issues.length && c.points.length);
+      // A same-day success is already current; a failed instrument/currency retries alone.
+      if (complete && old.at.slice(0, 10) === to) continue;
       let result: HistoryResult;
       try { result = await fetcher(task.request); }
       catch { result = { checks: task.request.items.map(i => ({ ...i, exchange: null, currency: null, points: [], first: null, issues: [`Erreur réseau du ${task.request.from} au ${task.request.to} ; période à reprendre.`] })), fx: {}, fxIssues: (task.request.currencies ?? []).map(c => `Taux BCE ${c} : erreur réseau du ${task.request.from} au ${task.request.to} ; période à reprendre.`), at: new Date().toISOString() }; }
