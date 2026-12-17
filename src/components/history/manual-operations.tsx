@@ -5,8 +5,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { downloadJson } from "@/components/portfolio/target-editor";
 import { readCompleteBackup, type CompleteBackup } from "@/lib/backup-restoration";
 import { instruments, existingEtf, operationLabels, type LedgerEvent } from "@/lib/ledger";
-import { visibleAccounts, emptyRegistry } from "@/lib/financial-registry";
-import { buildDraft, journalChanges, emptyInput, hasCash, isManual, manualTypes, needsInstrument, netCash, needsPrice, needsQuantity, writeManualChange, type ManualInput, type ManualType } from "@/lib/manual-entry";
+import { visibleAccounts, visibleInstruments, emptyRegistry } from "@/lib/financial-registry";
+import { buildDraft, journalChanges, emptyInput, hasCash, isManual, manualTypes, needsInstrument, netCash, needsPrice, needsQuantity, optionalInstrument, writeManualChange, type ManualInput, type ManualType } from "@/lib/manual-entry";
 
 const inputClass = "w-full rounded-md border border-input bg-surface px-3 py-2 text-sm outline-none focus:ring-1 focus:ring-ring";
 const money = (n: number) => new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR" }).format(n);
@@ -24,6 +24,9 @@ export function ManualOperations({ data, expected, onSaved }: { data: CompleteBa
   const now = new Date().toISOString();
   const draft = useMemo(() => data ? buildDraft(form, { portfolio: data.portfolio, wealth: data.wealth, events: data.ledger.events, registry: data.financialRegistry ?? emptyRegistry(), id: editing ?? `manual-${id}`, now, ...(editing ? { replacing: editing } : {}) }) : null, [data, form, editing, id]);
   const known = data ? instruments(data.portfolio, data.wealth, data.financialRegistry).filter(i => i.accountId === form.accountId && (i.isin || data.financialRegistry?.instruments.some(x => x.id === i.id && !x.legacyRef && x.mode === "manual"))) : [];
+  // Tax only: active securities of the account (with an ISIN), plus the one already recorded on the entry being corrected.
+  const inactive = data ? new Set(visibleInstruments(data.financialRegistry ?? emptyRegistry(), data.portfolio, data.wealth).filter(i => !i.active).map(i => i.id)) : new Set<string>();
+  const taxable = known.filter(i => i.isin && ((!i.id.startsWith("hist:") && !inactive.has(i.id)) || i.id === form.instrumentId));
   const accounts = data ? visibleAccounts(data.financialRegistry ?? emptyRegistry(), data.wealth) : [];
   const legacy = data?.portfolio.transactions.filter(t => !data.ledger.events.some(e => existingEtf(e, data.portfolio)?.id === t.id)) ?? [];
   const events = [...(data?.ledger.events ?? [])].sort((a, b) => b.operationDate.localeCompare(a.operationDate));
@@ -50,6 +53,7 @@ export function ManualOperations({ data, expected, onSaved }: { data: CompleteBa
         <label className="space-y-1 text-xs text-muted-foreground">Type<select aria-label="Type" className={inputClass} value={t} onChange={e => set({ type: e.target.value as ManualType })}>{manualTypes.map(x => <option key={x} value={x}>{x === "corporate_action" ? "Autre opération sur titres" : operationLabels[x]}</option>)}</select></label>
         <label className="space-y-1 text-xs text-muted-foreground">Date de l’opération<input aria-label="Date de l’opération" type="date" className={inputClass} value={form.date} max={now.slice(0, 10)} onChange={e => set({ date: e.target.value })} /></label>
         {needsInstrument(t) && <label className="space-y-1 text-xs text-muted-foreground">Instrument<select aria-label="Instrument" className={inputClass} value={form.instrumentId} onChange={e => set({ instrumentId: e.target.value })}><option value="">Choisir…</option>{known.map(i => <option key={i.id} value={i.id}>{i.name} · {i.isin || "affectation par montant"}</option>)}</select></label>}
+        {optionalInstrument(t) && <label className="space-y-1 text-xs text-muted-foreground">Instrument concerné (facultatif)<select aria-label="Instrument concerné" className={inputClass} value={form.instrumentId} onChange={e => set({ instrumentId: e.target.value })}><option value="">Aucun — taxe non affectée</option>{taxable.map(i => <option key={i.id} value={i.id}>{i.name} · {i.isin}</option>)}</select></label>}
         {needsQuantity(t) && t !== "corporate_action" && !amountOnly && <label className="space-y-1 text-xs text-muted-foreground">{t === "split" ? "Parts ajoutées (contrôle)" : "Quantité"}<input aria-label="Quantité" inputMode="decimal" className={inputClass} value={form.quantity} onChange={e => set({ quantity: e.target.value })} /></label>}
         {t === "split" && <label className="space-y-1 text-xs text-muted-foreground">Ratio (1 → N)<input inputMode="decimal" className={inputClass} value={form.splitRatio} onChange={e => set({ splitRatio: e.target.value })} /></label>}
         {needsPrice(t) && !amountOnly && <label className="space-y-1 text-xs text-muted-foreground">Prix d’exécution (facultatif)<input inputMode="decimal" className={inputClass} value={form.price} onChange={e => set({ price: e.target.value })} /></label>}
@@ -65,7 +69,8 @@ export function ManualOperations({ data, expected, onSaved }: { data: CompleteBa
         <ul className="space-y-1">
           <li>{form.accountId.toUpperCase()} · {t === "corporate_action" ? "Opération sur titres" : operationLabels[t]} · {form.date || "date manquante"}{draft.event?.instrumentName ? ` · ${draft.event.instrumentName} (${draft.event.isin})` : ""}</li>
           {t === "interest" ? <li>Support : +{money(Number(form.gross.replace(",", ".")) || 0)} · intérêts crédités sur le support, sans versement ni liquidités ; non comptés comme apport, donc inclus dans la performance. Une valorisation saisie à cette date ou après les inclut déjà.</li> : <li>Espèces : {draft.cash >= 0 ? "+" : ""}{money(draft.cash)}{t === "deposit" || t === "withdrawal" ? " · apport/retrait externe, neutralisé dans la performance" : t === "buy" ? " · affectées au support, sans hausse artificielle du patrimoine" : t === "sell" ? " · rachat vers les liquidités du même compte, sans retrait externe" : ""}</li>}
-          {draft.heldBefore !== null && <li>Quantité reconstituée à cette date : {draft.heldBefore} → {draft.heldAfter}</li>}
+          {optionalInstrument(t) && <li>{draft.event?.isin ? `Taxe rattachée à ${draft.event.instrumentName} : affichée dans ses « Taxes isolées ».` : "Taxe non affectée à un instrument : comptée au niveau du compte."} Écriture séparée, hors prix de revient, déduite une seule fois du gain total ; le montant est celui que vous saisissez, jamais calculé.</li>}
+          {draft.heldBefore !== null && !optionalInstrument(t) && <li>Quantité reconstituée à cette date : {draft.heldBefore} → {draft.heldAfter}</li>}
           <li className="text-muted-foreground">{editing && !data.ledger.events.find(e => e.id === editing)?.source.positionApplied ? "Correction d’une ancienne saisie : positions conservées, rapprochement nécessaire." : "Les achats, ventes et splits confirmés ajustent uniquement la quantité de la position référencée ; aucune position historique n’est créée."} Objectifs et cours inchangés ; historique recalculé depuis le {form.date || "…"}.</li>
         </ul>
         {draft.warnings.map(w => <p key={w} className="text-xs text-muted-foreground">⚠ {w}</p>)}

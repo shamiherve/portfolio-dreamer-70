@@ -14,6 +14,8 @@ export type ManualType = typeof manualTypes[number];
 export interface ManualInput { accountId: string; type: ManualType; date: string; instrumentId: string; quantity: string; price: string; gross: string; fees: string; net: string; splitRatio: string }
 export const emptyInput = (): ManualInput => ({ accountId: "pea", type: "deposit", date: "", instrumentId: "", quantity: "", price: "", gross: "", fees: "0", net: "", splitRatio: "" });
 export const needsInstrument = (t: ManualType) => ["buy", "sell", "dividend", "split", "corporate_action", "interest"].includes(t);
+/** A tax notice arrives after the purchase: the instrument it concerns may be named, never required. */
+export const optionalInstrument = (t: ManualType) => t === "tax";
 export const needsQuantity = (t: ManualType) => ["buy", "sell", "split", "corporate_action"].includes(t);
 export const needsPrice = (t: ManualType) => t === "buy" || t === "sell";
 export const hasCash = (t: ManualType) => t !== "split" && t !== "corporate_action";
@@ -49,8 +51,10 @@ export function buildDraft(input: ManualInput, ctx: { portfolio: Portfolio; weal
   else if (input.date > ctx.now.slice(0, 10)) errors.push("Date future refusée.");
   const account = visibleAccounts(ctx.registry ?? emptyRegistry(), ctx.wealth).find(a => a.id === input.accountId);
   if (!account?.active || account.currency !== "EUR") errors.push("Compte actif en EUR obligatoire ; aucune conversion de mouvement inventée.");
-  const inst = needsInstrument(t) ? instruments(ctx.portfolio, ctx.wealth, ctx.registry).find(i => i.id === input.instrumentId && i.accountId === input.accountId) : undefined;
+  const attached = optionalInstrument(t) && input.instrumentId !== "";
+  const inst = needsInstrument(t) || attached ? instruments(ctx.portfolio, ctx.wealth, ctx.registry).find(i => i.id === input.instrumentId && i.accountId === input.accountId) : undefined;
   if (needsInstrument(t) && !inst) errors.push("Instrument obligatoire, choisi dans le référentiel du compte.");
+  if (attached && !inst) errors.push("Instrument concerné introuvable dans ce compte : choisissez-le dans la liste ou laissez la taxe non affectée.");
   // Allocation of contract cash to an ISIN-less manual support (e.g. euro fund): a distinct buy/sell by amount only, no units.
   const amountOnly = Boolean(inst && !inst.isin && (t === "buy" || t === "sell") && ctx.registry?.instruments.some(x => x.id === inst.id && !x.legacyRef && x.mode === "manual"));
   if (amountOnly && (input.accountId === "pea" || input.accountId === "cto")) errors.push("PEA/CTO : achat ou vente de titres avec ISIN et quantité requis ; l’affectation par montant seul est réservée aux supports des nouveaux comptes.");
@@ -126,7 +130,9 @@ export function writeManualChange(storage: LocalStorageAccess, change: { add?: L
     if (others.some(e => e.id === add.id)) throw new Error("Identifiant déjà utilisé.");
     const accounts = visibleAccounts(safety.backup.financialRegistry ?? emptyRegistry(), safety.backup.wealth);
     if (!accounts.some(a => a.id === add.accountId && a.active && a.currency === "EUR")) throw new Error("Compte absent ou inactif : opération refusée.");
-    assertIncoming(add, others, instruments(safety.backup.portfolio, safety.backup.wealth, safety.backup.financialRegistry), safety.backup.portfolio);
+    const known = instruments(safety.backup.portfolio, safety.backup.wealth, safety.backup.financialRegistry);
+    if (add.type === "tax" && (add.isin || add.instrumentId) && !known.some(k => k.accountId === add.accountId && k.id === add.instrumentId && !!k.isin && k.isin === add.isin)) throw new Error("Taxe : instrument concerné absent de ce compte ; écriture refusée.");
+    assertIncoming(add, others, known, safety.backup.portfolio);
     if (add.isin && minRunning([...others, add], safety.backup.portfolio, add.accountId, add.isin) < -1e-9) throw new Error("Quantité historique négative : opération refusée.");
   }
   const state = applyPositionChanges(safety.backup.portfolio, safety.backup.wealth, safety.backup.financialRegistry ?? emptyRegistry(), removed, add);

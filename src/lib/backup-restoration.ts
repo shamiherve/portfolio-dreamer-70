@@ -77,8 +77,9 @@ export function appendLedger(storage: LocalStorageAccess, ledger: Ledger, expect
   if (incoming.some(e => e.type === "split" && e.isin === "US29082A1079") && splitCheck(next.events).issues.length) throw new Error("Split Embraer incohérent ou répété : écriture refusée.");
   atomicLocalWrite(storage, { [LEDGER_KEY]: JSON.stringify(next) }, safety.content, expected);
 }
+/** A tax is identified by its account, date, amount and the instrument it names (imports record a unit quantity, manual entry none): two instruments never collide. */
 export function potentialDuplicate(e: LedgerEvent, others: LedgerEvent[]) {
-  return others.find(old => old.id !== e.id && old.accountId === e.accountId && old.type === e.type && old.isin === e.isin && (e.isin || !old.instrumentId || !e.instrumentId || old.instrumentId === e.instrumentId) && old.operationDate === e.operationDate && old.quantity === e.quantity && Math.abs(old.amount - e.amount) <= 0.02 && (old.timestamp === e.timestamp || old.timestamp === null || e.timestamp === null)) ?? null;
+  return others.find(old => old.id !== e.id && old.accountId === e.accountId && old.type === e.type && old.isin === e.isin && (e.isin || !old.instrumentId || !e.instrumentId || old.instrumentId === e.instrumentId) && old.operationDate === e.operationDate && (e.type === "tax" || old.quantity === e.quantity) && Math.abs(old.amount - e.amount) <= 0.02 && (old.timestamp === e.timestamp || old.timestamp === null || e.timestamp === null)) ?? null;
 }
 /** Shared write-boundary checks for imported and manual events. */
 export function assertIncoming(e: LedgerEvent, others: LedgerEvent[], known: ReturnType<typeof instruments>, portfolio: Portfolio) {
