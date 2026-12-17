@@ -189,7 +189,7 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
       for (const date of plan.record) {
         const i = series.global.findIndex(x => x.date === date); const g = series.global[i], p = series.pea[i], c = series.cto[i];
         if (!g || !p || !c || g.value === null || p.value === null || c.value === null || next.items.some(x => x.date === date)) continue;
-        next = upsertSnapshot(next, { date, at: new Date().toISOString(), total: g.value, pea: p.value, cto: c.value, perfGlobal: allPerf.global[i] ?? null, perfPea: allPerf.pea[i] ?? null, perfCto: allPerf.cto[i] ?? null });
+        next = upsertSnapshot(next, { date, at: new Date().toISOString(), total: g.value, pea: p.value, cto: c.value, perfGlobal: allPerf.global[i] ?? null, perfPea: allPerf.pea[i] ?? null, perfCto: allPerf.cto[i] ?? null, ...(plan.rates[date]?.length ? { fx: plan.rates[date] } : {}) });
         added.push(date);
       }
       if (!added.length) return;
@@ -342,6 +342,12 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
       {snaps ? <p className="text-muted-foreground">Instantanés quotidiens actifs depuis le {new Date(snaps.enabledAt).toLocaleDateString("fr-FR")} · {snaps.items.length} enregistré(s), un par jour d’ouverture de l’application, jamais quand elle est fermée, et seulement quand tous les cours du jour sont des clôtures définitives ; un jour ouvert trop tôt est rattrapé à une ouverture suivante. Un instantané enregistré n’est jamais modifié.</p>
         : <><Button size="sm" variant="outline" onClick={enableSnapshots}>Sauvegarder puis activer les instantanés quotidiens</Button><span className="text-xs text-muted-foreground">Télécharge d’abord une sauvegarde complète ; seuls les instantanés sont ensuite enregistrés, dans un emplacement séparé.</span></>}
     </div>
+    {snaps && snaps.items.length > 0 && <details className="text-sm"><summary className="cursor-pointer font-medium">Détail des instantanés enregistrés ({snaps.items.length})</summary>
+      <div className="mt-2 overflow-x-auto"><table className="w-full min-w-[720px] text-left text-xs"><thead className="text-muted-foreground"><tr><th className="p-1">Date</th><th className="p-1">Enregistré le</th><th className="p-1 text-right">PEA</th><th className="p-1 text-right">CTO</th><th className="p-1 text-right">Total</th><th className="p-1">Taux BCE repris</th></tr></thead>
+        <tbody>{[...snaps.items].reverse().map(s => <tr key={s.date} className="border-t border-border align-top"><td className="p-1">{fr(s.date)}</td><td className="p-1">{new Date(s.at).toLocaleString("fr-FR", { timeZone: "Europe/Paris" })}</td><td className="p-1 text-right tabular-nums">{eur(s.pea)}</td><td className="p-1 text-right tabular-nums">{eur(s.cto)}</td><td className="p-1 text-right tabular-nums">{eur(s.total)}</td>
+          <td className="p-1">{s.fx?.length ? s.fx.map(f => <span key={`${f.currency}${f.closeDate}`} className="block">{f.currency} : 1 € = {f.rate.toLocaleString("fr-FR", { maximumFractionDigits: 6 })} {f.currency}, publié le {fr(f.rateDate)} — dernier taux publié (aucun taux BCE à la date de clôture du {fr(f.closeDate)})</span>) : "—"}</td></tr>)}</tbody></table></div>
+      <p className="mt-1 text-xs text-muted-foreground">« Taux BCE repris » : taux réellement utilisé quand la BCE n’en publie aucun à la date de clôture, avec sa date de publication. « — » : aucune reprise enregistrée ; cette mention n’existe que pour les instantanés enregistrés depuis sa mise en place, les précédents restent inchangés.</p>
+    </details>}
     {caught.length > 0 && <p role="status" className="text-sm text-muted-foreground">Instantané{caught.length > 1 ? "s" : ""} du {caught.map(fr).join(", ")} rattrapé{caught.length > 1 ? "s" : ""} avec les clôtures définitives de {caught.length > 1 ? "chaque date" : "cette date"}, sans toucher aux instantanés existants.</p>}
     {snaps && series && plan && plan.blocked.length > 0 && <div role="status" aria-label="Instantanés en attente" className="space-y-2 rounded-md border border-border p-3 text-sm">
       {plan.blocked.map(b => <div key={b.date} className="space-y-1">

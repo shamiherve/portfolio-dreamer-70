@@ -1,6 +1,9 @@
 import type { Portfolio } from "./portfolio";
 import { ETF_ACCOUNT, type Wealth } from "./wealth";
 import { MAX_VARIATION, type FxSnapshot, type IdentityInput, type MarketResult } from "./market";
+import { readCompleteBackup } from "./backup-restoration";
+import { writeRegistry } from "./financial-storage";
+import { snapshot, type LocalStorageAccess } from "./local-transaction";
 import { appendValuation, latestValuation, valuationFromQuote, visibleAccounts, type FinancialInstrument, type FinancialRegistry, type Valuation } from "./financial-registry";
 
 /**
@@ -51,4 +54,17 @@ export function applyProposals(r: FinancialRegistry, confirmed: readonly QuotePr
     next = appendValuation(next, { ...valuation, supersedes: old?.date === valuation.date ? old.id : null }, now);
   }
   return next;
+}
+/** Step 1: the complete backup of the data as they are is prepared and handed to the browser; nothing is written. */
+export function prepareRefreshBackup(storage: Pick<Storage, "getItem">, download: (content: string, name: string) => void) {
+  const expected = snapshot(storage); const safety = readCompleteBackup(storage);
+  download(safety.content, safety.filename);
+  return { expected, filename: safety.filename };
+}
+/**
+ * Step 2, only after the user's explicit confirmation. The data must still be exactly those of the downloaded backup;
+ * the internal safety copy and rollback of writeRegistry are kept, and the file is not downloaded a second time.
+ */
+export function confirmRefresh(storage: LocalStorageAccess, confirmed: readonly QuoteProposal[], expected: Record<string, string | null>, now: string): FinancialRegistry {
+  return writeRegistry(storage, r => applyProposals(r, confirmed, now), expected, () => {});
 }

@@ -6,7 +6,9 @@ import { snapshot } from "./local-transaction";
 import { writeRegistry } from "./financial-storage";
 import { emptyRegistry, effectiveValuations, saveInstrument, REGISTRY_KEY, type FinancialInstrument, type FinancialRegistry } from "./financial-registry";
 import type { MarketResult } from "./market";
-import { applyProposals, marketItem, proposeValuations, refreshableInstruments } from "./registry-refresh";
+import { applyProposals, confirmRefresh, marketItem, prepareRefreshBackup, proposeValuations, refreshableInstruments } from "./registry-refresh";
+import { SAFETY_KEY } from "./local-transaction";
+import { parseRestoration } from "./backup-restoration";
 
 const now = "2026-12-17T20:00:00.000Z";
 const base: FinancialInstrument = { id: "pg", legacyRef: null, accountId: "cto", name: "Procter & Gamble", isin: "US7427181091", ticker: "PG", exchange: "NYSE", currency: "USD", type: "stock", mode: "auto", active: true, classId: "stocks", quantity: 0.159842 };
@@ -95,5 +97,34 @@ describe("« Actualiser tous les cours » for instruments created in Gestion", (
     expect(JSON.parse(s.getItem(REGISTRY_KEY)!).valuations).toHaveLength(2);
     expect([PORTFOLIO_KEY, WEALTH_KEY, LEDGER_KEY].map(k => s.getItem(k))).toEqual(untouched);
     expect(next.instruments).toEqual(r0.instruments);
+  });
+  it("downloads the complete backup first and writes nothing until the explicit confirmation; a cancellation leaves everything as it was", () => {
+    const r0 = registry(base); const s = store(r0); const downloads: { content: string; name: string }[] = [];
+    const { proposals } = proposeValuations(r0, [base], [result(base, 171.79, "NYSE")], fx, now, id);
+    const before = new Map(s.entries);
+    const saved = prepareRefreshBackup(s, (content, name) => { downloads.push({ content, name }); });
+    expect(downloads).toHaveLength(1); expect(saved.filename).toBe(downloads[0]?.name);
+    const file = parseRestoration(downloads[0]!.content);
+    expect(file.kind).toBe("complete-v2"); expect(file.kind === "complete-v2" && file.backup.financialRegistry?.valuations).toEqual([]);
+    // Cancelling = never calling the confirmation: no key was written, not even the safety copy.
+    expect(new Map(s.entries)).toEqual(before);
+    const next = confirmRefresh(s, proposals, saved.expected, now);
+    expect(next.valuations).toHaveLength(1); expect(JSON.parse(s.getItem(REGISTRY_KEY)!).valuations).toHaveLength(1);
+    expect(downloads).toHaveLength(1); // no second download
+    expect(parseRestoration(s.getItem(SAFETY_KEY)!).kind).toBe("complete-v2"); // internal safety copy kept
+    expect([PORTFOLIO_KEY, WEALTH_KEY, LEDGER_KEY].map(k => s.getItem(k))).toEqual([PORTFOLIO_KEY, WEALTH_KEY, LEDGER_KEY].map(k => before.get(k)));
+  });
+  it("refuses the confirmation when the data changed after the backup was downloaded, or when the backup cannot be prepared", () => {
+    const r0 = registry(base); const s = store(r0);
+    const { proposals } = proposeValuations(r0, [base], [result(base, 171.79, "NYSE")], fx, now, id);
+    const saved = prepareRefreshBackup(s, () => {});
+    s.setItem(REGISTRY_KEY, JSON.stringify(saveInstrument(r0, { ...base, quantity: 1 })));
+    expect(() => confirmRefresh(s, proposals, saved.expected, now)).toThrow();
+    expect(JSON.parse(s.getItem(REGISTRY_KEY)!).valuations).toHaveLength(0);
+    const broken = store(r0); broken.setItem(LEDGER_KEY, "{oops"); let called = 0;
+    expect(() => prepareRefreshBackup(broken, () => { called++; })).toThrow(); expect(called).toBe(0);
+    const failing = store(r0);
+    expect(() => prepareRefreshBackup(failing, () => { throw new Error("téléchargement impossible"); })).toThrow(/téléchargement impossible/);
+    expect(JSON.parse(failing.getItem(REGISTRY_KEY)!).valuations).toHaveLength(0);
   });
 });

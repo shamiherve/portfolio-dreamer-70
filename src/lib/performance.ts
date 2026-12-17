@@ -204,7 +204,10 @@ export function finalQuantities(moves: Move[]) {
 }
 
 export const SNAPSHOTS_KEY = "equilibre.snapshots.v1";
-const snapshotSchema = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), at: z.string().datetime(), total: z.number().finite(), pea: z.number().finite(), cto: z.number().finite(), perfPea: z.number().finite().nullable(), perfCto: z.number().finite().nullable(), perfGlobal: z.number().finite().nullable() }).strict();
+/** Recorded only when no ECB rate exists for the close date (bank holiday): the last published rate, its real date and an explicit mention. */
+const carriedRateSchema = z.object({ currency: z.string().min(1), rate: z.number().positive().finite(), rateDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), closeDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), basis: z.literal("dernier taux publié") }).strict();
+export type CarriedRate = z.infer<typeof carriedRateSchema>;
+const snapshotSchema = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), at: z.string().datetime(), total: z.number().finite(), pea: z.number().finite(), cto: z.number().finite(), perfPea: z.number().finite().nullable(), perfCto: z.number().finite().nullable(), perfGlobal: z.number().finite().nullable(), fx: z.array(carriedRateSchema).optional() }).strict();
 export const snapshotsSchema = z.object({ version: z.literal(1), enabledAt: z.string().datetime(), backupAt: z.string().datetime(), items: z.array(snapshotSchema) }).strict();
 export type Snapshot = z.infer<typeof snapshotSchema>;
 export type Snapshots = z.infer<typeof snapshotsSchema>;

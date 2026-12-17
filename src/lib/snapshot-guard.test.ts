@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { civilDate, closeInstant, guardLines, lastSession, marketOf, planSnapshots, readPending, snapshotReadiness, type GuardLine } from "./snapshot-guard";
+import { carriedRates, civilDate, closeInstant, guardLines, lastSession, marketOf, planSnapshots, readPending, snapshotReadiness, type GuardLine } from "./snapshot-guard";
+import { snapshotsSchema, upsertSnapshot } from "./performance";
 
 const at = (s: string) => new Date(s);
 const etf: GuardLine = { name: "ETF S&P 500", account: "pea", exchange: "PAR", priceDate: "2026-12-07", retrievedAt: "2026-12-07T17:30:00.000Z" };
@@ -73,7 +74,7 @@ describe("Snapshot guard: only final closes of each market's own session", () =>
     const feed = [{ isin: "FR2", tradeTimestamp: "2026-12-07T16:35:10.000Z", updateTimestamp: "2026-12-07T22:10:00.000Z" }];
     const lines = guardLines([{ account: "pea", isin: "FR1" }, { account: "cto", isin: "US1" }, { account: "pea", isin: "FR2" }, { account: "cto", isin: "ZZ9" }], instruments, checks, prices, feed, { USD: [{ date: "2026-12-04", close: 1.08 }, { date: "2026-12-07", close: 1.09 }] }, "2026-12-07");
     expect(lines[0]).toEqual({ name: "ETF", account: "pea", exchange: "PAR", priceDate: "2026-12-04", retrievedAt: "2026-12-04T22:00:00.000Z" });
-    expect(lines[1]).toEqual({ name: "Action US", account: "cto", exchange: "NYQ", priceDate: "2026-12-07", retrievedAt: "2026-12-07T21:40:00.000Z", fx: { currency: "USD", rateDate: "2026-12-07" } });
+    expect(lines[1]).toEqual({ name: "Action US", account: "cto", exchange: "NYQ", priceDate: "2026-12-07", retrievedAt: "2026-12-07T21:40:00.000Z", fx: { currency: "USD", rateDate: "2026-12-07", rate: 1.09 } });
     expect(lines[2]).toEqual({ name: "ETF complété", account: "pea", exchange: "PAR", priceDate: "2026-12-07", retrievedAt: "2026-12-07T22:10:00.000Z" });
     expect(lines[3]).toMatchObject({ name: "ZZ9", priceDate: null, retrievedAt: null });
     const r = snapshotReadiness("2026-12-07", at("2026-12-07T23:04:00Z"), lines);
@@ -158,5 +159,31 @@ describe("Catch-up of a day opened too early", () => {
   });
   it("reads the reminder defensively", () => {
     expect(readPending(null)).toEqual([]); expect(readPending("{oops")).toEqual([]); expect(readPending('["2026-12-07","x",3,"2026-12-07","2026-12-05"]')).toEqual(["2026-12-05", "2026-12-07"]);
+  });
+});
+
+describe("Traceability of an ECB rate carried over a bank holiday", () => {
+  // Easter Monday 06/04/2026: New York trades, the ECB publishes nothing; the last published rate is the one of 02/04.
+  const easter: GuardLine = { name: "Embraer", account: "cto", exchange: "NYQ", priceDate: "2026-04-06", retrievedAt: "2026-04-06T21:00:00.000Z", fx: { currency: "USD", rateDate: "2026-04-02", rate: 1.0832 } };
+  const sameDay: GuardLine = { ...easter, name: "Procter", priceDate: "2026-12-07", retrievedAt: "2026-12-07T21:40:00.000Z", fx: { currency: "USD", rateDate: "2026-12-07", rate: 1.07 } };
+  it("reports the rate really used, its publication date and the explicit mention, only when no rate exists for the close date", () => {
+    expect(carriedRates([easter, { ...easter, name: "Autre titre USD" }])).toEqual([{ currency: "USD", rate: 1.0832, rateDate: "2026-04-02", closeDate: "2026-04-06", basis: "dernier taux publié" }]);
+    expect(carriedRates([sameDay, { ...sameDay, fx: undefined } as unknown as GuardLine])).toEqual([]);
+  });
+  it("reads rate and date from the series used by the valuation, without changing readiness", () => {
+    const [line] = guardLines([{ account: "cto", isin: "US1" }], [{ key: "k", isin: "US1", name: "Embraer", currency: "USD" }], [{ key: "k", exchange: "NYQ", tail: [{ date: "2026-04-06", retrievedAt: "2026-04-06T21:00:00.000Z" }] }], new Map([["US1", [{ date: "2026-04-06", close: 50 }]]]), [], { USD: [{ date: "2026-04-01", close: 1.08 }, { date: "2026-04-02", close: 1.0832 }] }, "2026-04-06");
+    expect(line?.fx).toEqual({ currency: "USD", rateDate: "2026-04-02", rate: 1.0832 });
+    expect(snapshotReadiness("2026-04-06", at("2026-04-07T08:00:00Z"), [line!]).ready).toBe(true);
+  });
+  it("attaches the mention to the recorded date in the plan and stores it with the snapshot; older snapshots stay valid and unchanged", () => {
+    const plan = planSnapshots({ today: "2026-04-06", now: at("2026-04-06T21:00:00Z"), pending: [], recorded: [], firstDate: "2026-01-01", lastDate: "2026-04-06", linesFor: () => [easter] });
+    expect(plan.record).toEqual(["2026-04-06"]); expect(plan.rates["2026-04-06"]).toEqual([{ currency: "USD", rate: 1.0832, rateDate: "2026-04-02", closeDate: "2026-04-06", basis: "dernier taux publié" }]);
+    expect(planSnapshots({ today: "2026-12-07", now: at("2026-12-07T22:00:00Z"), pending: [], recorded: [], firstDate: "2026-01-01", lastDate: "2026-12-07", linesFor: () => [sameDay] }).rates).toEqual({});
+    const old = { date: "2026-04-02", at: "2026-04-02T21:00:00.000Z", total: 3, pea: 1, cto: 2, perfPea: 0, perfCto: 0, perfGlobal: 0 };
+    const before = snapshotsSchema.parse({ version: 1, enabledAt: "2026-01-01T00:00:00.000Z", backupAt: "2026-01-01T00:00:00.000Z", items: [old] });
+    const after = upsertSnapshot(before, { ...old, date: "2026-04-06", fx: plan.rates["2026-04-06"]! });
+    expect(after.items[0]).toEqual(old); expect("fx" in after.items[0]!).toBe(false);
+    expect(after.items[1]?.fx?.[0]).toMatchObject({ rate: 1.0832, rateDate: "2026-04-02", basis: "dernier taux publié" });
+    expect(snapshotsSchema.parse(JSON.parse(JSON.stringify(after)))).toEqual(after);
   });
 });

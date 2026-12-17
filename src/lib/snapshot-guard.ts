@@ -1,4 +1,4 @@
-import { addDays, type PricePoint } from "./performance";
+import { addDays, type CarriedRate, type PricePoint } from "./performance";
 
 /**
  * Decides whether today's daily snapshot may be recorded. A snapshot is definitive only when every held line is valued
@@ -54,7 +54,7 @@ export function closeInstant(m: Market, day: string) {
 }
 
 export type GuardAccount = "pea" | "cto";
-export interface GuardLine { name: string; account: GuardAccount; exchange: string | null; priceDate: string | null; retrievedAt: string | null; fx?: { currency: string; rateDate: string | null } }
+export interface GuardLine { name: string; account: GuardAccount; exchange: string | null; priceDate: string | null; retrievedAt: string | null; fx?: { currency: string; rateDate: string | null; rate?: number | null } }
 export interface GuardBlocker { name: string; account: GuardAccount; reason: string }
 const fr = (d: string) => `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}`;
 const hm = (m: Market) => `${String(m.close[0]).padStart(2, "0")}:${String(m.close[1]).padStart(2, "0")}`;
@@ -92,8 +92,9 @@ export function guardLines(held: readonly { account: GuardAccount; isin: string 
     // A day completed by the recorded Euronext close carries the feed's publication time.
     const fromFeed = priceDate && !fromProvider ? quoteHistory.find(q => q.isin === h.isin && q.tradeTimestamp.slice(0, 10) === priceDate) : undefined;
     const currency = inst?.currency ?? "EUR";
+    const rate = priceDate ? [...(fx[currency] ?? [])].reverse().find(p => p.date <= priceDate) : undefined;
     return { name: inst?.name ?? h.isin, account: h.account, exchange: fromFeed ? "PAR" : check?.exchange ?? null, priceDate, retrievedAt: fromProvider?.retrievedAt ?? fromFeed?.updateTimestamp ?? null,
-      ...(currency !== "EUR" ? { fx: { currency, rateDate: priceDate ? [...(fx[currency] ?? [])].reverse().find(p => p.date <= priceDate)?.date ?? null : null } } : {}) };
+      ...(currency !== "EUR" ? { fx: { currency, rateDate: rate?.date ?? null, rate: rate?.close ?? null } } : {}) };
   });
 }
 
@@ -110,7 +111,14 @@ export const PENDING_DAYS = 10;
 export function readPending(raw: string | null): string[] {
   try { const v: unknown = JSON.parse(raw ?? "[]"); return Array.isArray(v) ? [...new Set(v.filter((d): d is string => typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort() : []; } catch { return []; }
 }
-export interface SnapshotPlan { record: string[]; blocked: { date: string; blockers: GuardBlocker[]; accounts: Record<GuardAccount, boolean> }[]; pending: string[] }
+/** Rates the valuation really used although the ECB published none on the close date: traced, never changed. */
+export function carriedRates(lines: readonly GuardLine[]): CarriedRate[] {
+  const out = new Map<string, CarriedRate>();
+  for (const l of lines) if (l.fx && l.priceDate && l.fx.rateDate && l.fx.rateDate < l.priceDate && typeof l.fx.rate === "number")
+    out.set(`${l.fx.currency}|${l.priceDate}`, { currency: l.fx.currency, rate: l.fx.rate, rateDate: l.fx.rateDate, closeDate: l.priceDate, basis: "dernier taux publié" });
+  return [...out.values()].sort((a, b) => a.currency.localeCompare(b.currency) || a.closeDate.localeCompare(b.closeDate));
+}
+export interface SnapshotPlan { rates: Record<string, CarriedRate[]>; record: string[]; blocked: { date: string; blockers: GuardBlocker[]; accounts: Record<GuardAccount, boolean> }[]; pending: string[] }
 /**
  * Today plus the days opened earlier without a recordable snapshot. Each date is judged with the prices of that very date
  * (`linesFor(date)`), so a catch-up never uses a later close; a recorded date is never a candidate again.
@@ -118,10 +126,10 @@ export interface SnapshotPlan { record: string[]; blocked: { date: string; block
 export function planSnapshots(o: { today: string; now: Date; pending: readonly string[]; recorded: readonly string[]; firstDate: string; lastDate: string; linesFor: (date: string) => GuardLine[] }): SnapshotPlan {
   const oldest = addDays(o.today, -PENDING_DAYS);
   const dates = [...new Set([...o.pending, o.today])].filter(d => d >= oldest && d <= o.today && d >= o.firstDate && d <= o.lastDate && !o.recorded.includes(d)).sort();
-  const plan: SnapshotPlan = { record: [], blocked: [], pending: [] };
+  const plan: SnapshotPlan = { record: [], blocked: [], pending: [], rates: {} };
   for (const date of dates) {
-    const r = snapshotReadiness(date, o.now, o.linesFor(date));
-    if (r.ready) plan.record.push(date); else { plan.blocked.push({ date, blockers: r.blockers, accounts: r.accounts }); plan.pending.push(date); }
+    const lines = o.linesFor(date); const r = snapshotReadiness(date, o.now, lines);
+    if (r.ready) { plan.record.push(date); const carried = carriedRates(lines); if (carried.length) plan.rates[date] = carried; } else { plan.blocked.push({ date, blockers: r.blockers, accounts: r.accounts }); plan.pending.push(date); }
   }
   return plan;
 }
