@@ -111,9 +111,9 @@ export function RemoteRestoration({ path, label = "Restaurer cette sauvegarde…
         })}</tbody>
       </table></div>
       {comparison?.available
-        ? <ul className="space-y-1">{comparison.sections.map(section => <li key={section.label} className={section.identical ? "text-muted-foreground" : "text-warning"}>{section.label} : {section.identical ? "identique aux données actuelles" : prepared.preserved.includes(section.label) ? "absent de la sauvegarde — données actuelles conservées" : "différent — sera remplacé"}</li>)}</ul>
+        ? <ul className="space-y-1">{comparison.sections.map(section => <li key={section.label} className={section.identical ? "text-muted-foreground" : "text-warning"}>{section.label} : {section.identical ? "identique aux données actuelles" : "différent — sera remplacé"}</li>)}</ul>
         : comparison && <p className="text-warning">{comparison.reason}</p>}
-      {prepared.preserved.length > 0 && <p className="text-warning">Sections absentes de cette sauvegarde : {prepared.preserved.join(" · ")}. Elles seront conservées telles qu’elles sont dans ce navigateur.</p>}
+      <p className="text-muted-foreground">Sections obligatoires toutes présentes et valides : portefeuille ETF, patrimoine, grand livre, simulations.{prepared.absent.length > 0 && ` Absentes de cette sauvegarde comme de ce navigateur : ${prepared.absent.join(" · ")} — rien n’est mélangé.`}</p>
 
       <div className="space-y-1 border-t border-border pt-3">
         <p className="flex items-center gap-2 font-semibold"><ShieldCheck className="size-4 shrink-0 text-info" />Sauvegarde de sécurité avant remplacement</p>

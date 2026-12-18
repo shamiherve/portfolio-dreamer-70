@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { encryptedBackupEnvelopeSchema, isTrialBackup } from "./encrypted-backup";
 
 /** Dépôt privé unique des sauvegardes : aucune autre cible n'est jamais interrogée. */
 export const BACKUP_REPOSITORY = "shamiherve/equilibre-data";
@@ -220,4 +221,77 @@ export async function fetchRemoteBackupList(fetchImpl: Fetch, token: string, now
     latestComplete: complete ? (complete.commitDate ? { path: complete.path, date: complete.commitDate, source: "commit" } : { path: complete.path, date: complete.nameDate as string, source: "nom" }) : null,
     truncated: tree.truncated ?? false,
   };
+}
+
+export type EncryptedUploadResult =
+  | { ok: true; filename: string; path: string; size: number; sha256: string; verified: true; uploadedAt: string }
+  | { ok: false; step: "contenu" | "authentification" | "envoi" | "verification"; message: string; filename: string; uploadedAt: string };
+
+/** Contrôle avant tout appel à GitHub : seule une enveloppe chiffrée, jamais marquée « essai », peut rejoindre backups/. */
+export function uploadContentProblem(content: string): string | null {
+  try { encryptedBackupEnvelopeSchema.parse(JSON.parse(content)); }
+  catch { return "Le contenu envoyé n’est pas une enveloppe de sauvegarde chiffrée valide."; }
+  return isTrialBackup(content) ? "Fichier d’essai : il ne peut pas être rangé avec les sauvegardes du dépôt privé." : null;
+}
+
+type WriteFetch = (url: string, init: { method: "GET" | "PUT"; headers: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<Response>;
+const sha256Hex = async (value: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))), byte => byte.toString(16).padStart(2, "0")).join("");
+const textToBase64 = (value: string) => {
+  const bytes = new TextEncoder().encode(value);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(binary);
+};
+async function providerError(response: Response) {
+  const detail = await providerMessage(response);
+  return detail ? `GitHub (${response.status}) : ${detail}` : `GitHub a répondu avec le statut ${response.status}.`;
+}
+
+/**
+ * Envoi d'une sauvegarde chiffrée : création sans remplacement (aucun sha transmis, donc refus de GitHub si le
+ * fichier existe), relecture du fichier créé et comparaison SHA-256. Uniquement PUT et GET, jamais de suppression.
+ */
+export async function storeEncryptedBackup(fetchImpl: WriteFetch, token: string, data: { filename: string; content: string }, now: () => Date = () => new Date()): Promise<EncryptedUploadResult> {
+  const uploadedAt = now().toISOString();
+  const fail = (step: Extract<EncryptedUploadResult, { ok: false }>["step"], message: string): EncryptedUploadResult => ({ ok: false, step, message, filename: data.filename, uploadedAt });
+  const path = `backups/${data.filename}`;
+  if (!testableBackupName(path)) return fail("contenu", "Nom de sauvegarde non conforme : envoi refusé.");
+  const problem = uploadContentProblem(data.content);
+  if (problem) return fail("contenu", problem);
+
+  const url = `${API_ROOT}/contents/${path}`;
+  const writeHeaders = (accept = "application/vnd.github+json") => ({ ...headers(token), Accept: accept, "Content-Type": "application/json", "User-Agent": "Equilibre-GitHub-App-Test" });
+  const raw = () => fetchImpl(url, { method: "GET", headers: writeHeaders("application/vnd.github.raw+json"), signal: AbortSignal.timeout(20000) });
+  try {
+    const response = await fetchImpl(url, {
+      method: "PUT",
+      headers: writeHeaders(),
+      body: JSON.stringify({ message: `Sauvegarde chiffrée Equilibre ${data.filename}`, content: textToBase64(data.content) }),
+      signal: AbortSignal.timeout(20000),
+    });
+    if (response.status !== 201) {
+      const detail = await providerError(response);
+      if (response.status === 401 || response.status === 403 || response.status === 404) return fail("envoi", `Droits insuffisants de l’application GitHub sur le dépôt privé : ${detail}`);
+      if (response.status === 409 || response.status === 422) {
+        // GitHub refuse sans sha un fichier existant ; une lecture confirme que c'est bien la cause.
+        let present = false;
+        try { present = (await raw()).ok; } catch { /* cause non confirmée */ }
+        if (present) return fail("envoi", `Un fichier porte déjà ce nom dans le dépôt privé ; aucune sauvegarde n’est jamais remplacée. ${detail}`);
+      }
+      return fail("envoi", detail);
+    }
+  } catch (error) {
+    return fail("envoi", error instanceof Error ? `Envoi échoué : ${error.message}` : "Envoi échoué.");
+  }
+
+  try {
+    const response = await raw();
+    if (!response.ok) return fail("verification", `Fichier créé, mais relecture impossible : ${await providerError(response)}. Aucune suppression effectuée.`);
+    const readback = await response.text();
+    const [sentHash, readHash] = await Promise.all([sha256Hex(data.content), sha256Hex(readback)]);
+    if (!readback.length || readback !== data.content || sentHash !== readHash) return fail("verification", "Fichier créé, mais son identité cryptographique diffère du contenu envoyé. Aucune suppression effectuée.");
+    return { ok: true, filename: data.filename, path, size: new TextEncoder().encode(readback).length, sha256: readHash, verified: true, uploadedAt };
+  } catch (error) {
+    return fail("verification", error instanceof Error ? `Fichier créé, mais vérification impossible : ${error.message}. Aucune suppression effectuée.` : "Fichier créé, mais vérification impossible. Aucune suppression effectuée.");
+  }
 }

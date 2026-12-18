@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { encryptedBackupEnvelopeSchema } from "./encrypted-backup";
-import { fetchRemoteBackupList, testableBackupPathSchema, type EncryptedDownloadResult, type RemoteBackupList } from "./remote-backups";
+import { fetchRemoteBackupList, storeEncryptedBackup, testableBackupPathSchema, uploadContentProblem, type EncryptedDownloadResult, type EncryptedUploadResult, type RemoteBackupList } from "./remote-backups";
 
 const REPOSITORY = "shamiherve/equilibre-data";
 const API_VERSION = "2026-03-10";
@@ -19,13 +19,6 @@ const bytesToBase64Url = (bytes: Uint8Array) => {
 };
 
 const textToBase64Url = (value: string) => bytesToBase64Url(new TextEncoder().encode(value));
-
-const textToBase64 = (value: string) => {
-  const bytes = new TextEncoder().encode(value);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  return btoa(binary);
-};
 
 const sha256Hex = async (value: string) => {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
@@ -288,10 +281,6 @@ export const testGithubAppWrite = createServerFn({ method: "POST" }).handler(asy
   return result;
 });
 
-type EncryptedUploadResult =
-  | { ok: true; filename: string; path: string; size: number; sha256: string; verified: true; uploadedAt: string }
-  | { ok: false; step: "contenu" | "authentification" | "envoi" | "verification"; message: string; filename: string; uploadedAt: string };
-
 const encryptedUploadInput = z.object({
   filename: z.string().regex(/^equilibre-v2-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.json\.enc$/),
   content: z.string().min(1).max(30 * 1024 * 1024),
@@ -302,11 +291,8 @@ export const uploadEncryptedBackup = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) => encryptedUploadInput.parse(input))
   .handler(async ({ data }): Promise<EncryptedUploadResult> => {
     const uploadedAt = new Date().toISOString();
-    try {
-      encryptedBackupEnvelopeSchema.parse(JSON.parse(data.content));
-    } catch {
-      return { ok: false, step: "contenu", message: "Le contenu envoyé n’est pas une enveloppe de sauvegarde chiffrée valide.", filename: data.filename, uploadedAt };
-    }
+    const problem = uploadContentProblem(data.content);
+    if (problem) return { ok: false, step: "contenu", message: problem, filename: data.filename, uploadedAt };
 
     const appId = process.env["GITHUB_APP_ID"];
     const installationId = process.env["GITHUB_INSTALLATION_ID"];
@@ -330,47 +316,7 @@ export const uploadEncryptedBackup = createServerFn({ method: "POST" })
       return { ok: false, step: "authentification", message: error instanceof Error ? `Authentification impossible : ${error.message}` : "Authentification impossible.", filename: data.filename, uploadedAt };
     }
 
-    const path = `backups/${data.filename}`;
-    const url = `https://api.github.com/repos/${REPOSITORY}/contents/${path}`;
-    try {
-      const response = await fetch(url, {
-        method: "PUT",
-        headers: writeHeaders(token),
-        body: JSON.stringify({
-          message: `Sauvegarde chiffrée Equilibre ${data.filename}`,
-          content: textToBase64(data.content),
-        }),
-        signal: AbortSignal.timeout(20000),
-      });
-      // Sans sha, GitHub refuse tout fichier existant : aucune sauvegarde ne peut être écrasée.
-      if (response.status !== 201) return { ok: false, step: "envoi", message: await providerError(response), filename: data.filename, uploadedAt };
-    } catch (error) {
-      return { ok: false, step: "envoi", message: error instanceof Error ? `Envoi échoué : ${error.message}` : "Envoi échoué.", filename: data.filename, uploadedAt };
-    }
-
-    try {
-      const response = await fetch(url, {
-        headers: writeHeaders(token, "application/vnd.github.raw+json"),
-        signal: AbortSignal.timeout(20000),
-      });
-      if (!response.ok) return { ok: false, step: "verification", message: `Fichier créé, mais relecture impossible : ${await providerError(response)}. Aucune suppression effectuée.`, filename: data.filename, uploadedAt };
-      const readback = await response.text();
-      const [sentHash, readHash] = await Promise.all([sha256Hex(data.content), sha256Hex(readback)]);
-      if (!readback.length || readback !== data.content || sentHash !== readHash) {
-        return { ok: false, step: "verification", message: "Fichier créé, mais son identité cryptographique diffère du contenu envoyé. Aucune suppression effectuée.", filename: data.filename, uploadedAt };
-      }
-      return {
-        ok: true,
-        filename: data.filename,
-        path,
-        size: new TextEncoder().encode(readback).length,
-        sha256: readHash,
-        verified: true,
-        uploadedAt,
-      };
-    } catch (error) {
-      return { ok: false, step: "verification", message: error instanceof Error ? `Fichier créé, mais vérification impossible : ${error.message}. Aucune suppression effectuée.` : "Fichier créé, mais vérification impossible. Aucune suppression effectuée.", filename: data.filename, uploadedAt };
-    }
+    return storeEncryptedBackup((url, init) => fetch(url, init), token, data);
   });
 
 /**

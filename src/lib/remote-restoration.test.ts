@@ -3,12 +3,13 @@ import { initialPortfolio, PORTFOLIO_KEY, SIMULATIONS_KEY } from "./portfolio";
 import { initialWealth, WEALTH_KEY } from "./wealth";
 import { emptyLedger, eventSchema, LEDGER_KEY } from "./ledger";
 import { SNAPSHOTS_KEY } from "./performance";
+import { emptyRegistry, REGISTRY_KEY } from "./financial-registry";
 import { parseRestoration, readCompleteBackup } from "./backup-restoration";
 import { generateFullBackup } from "./full-backup";
 import { decryptCompleteBackup, encryptCompleteBackup } from "./encrypted-backup";
 import { DATA_KEYS, JOURNAL_KEY, SAFETY_KEY } from "./local-transaction";
-import type { EncryptedDownloadResult } from "./remote-backups";
-import { CONFIRMATION_WORD, LAST_RESTORATION_KEY, executeRemoteRestoration, gitBlobSha, planRestoration, prepareRemoteRestoration, readLastRestoration, safetyPlan } from "./remote-restoration";
+import { storeEncryptedBackup, type EncryptedDownloadResult } from "./remote-backups";
+import { assertRestorableContent, CONFIRMATION_WORD, LAST_RESTORATION_KEY, executeRemoteRestoration, gitBlobSha, planRestoration, prepareRemoteRestoration, readLastRestoration, safetyPlan } from "./remote-restoration";
 
 // Données exclusivement fictives ; aucun appel réseau : GitHub est remplacé par une table en mémoire.
 const CHOSEN = "backups/equilibre-v2-2026-12-14-15-35-27.json.enc";
@@ -72,6 +73,9 @@ describe("restauration sécurisée d'une sauvegarde chiffrée du dépôt privé"
     expect(prepared.exportedAt).toMatch(/^\d{4}-/);
     expect(prepared.contents.find(c => c.label === "Événements du grand livre")?.value).toBe(1);
     expect(prepared.safety).toEqual({ status: "requise" });
+    // Sections facultatives absentes des deux côtés : annoncées, rien à mélanger. Simulations présentes, même vides.
+    expect(prepared.absent).toEqual(["Gestion financière", "Instantanés quotidiens"]);
+    expect(prepared.contents.find(c => c.label === "Simulations")?.value).toBe(0);
     if (!prepared.test.comparison.available) throw new Error("comparaison attendue");
     expect(prepared.test.comparison.sections.find(s => s.label === "Grand livre")?.identical).toBe(false);
     // La préparation est en lecture seule.
@@ -286,15 +290,168 @@ describe("restauration sécurisée d'une sauvegarde chiffrée du dépôt privé"
     expect(local.data()).toBe(changed);
   });
 
-  it("11. section absente de la sauvegarde : les instantanés actuels sont conservés tels quels et annoncés, jamais recalculés", async () => {
+  it("11. jamais de mélange : une section absente de la sauvegarde mais présente dans ce navigateur bloque avant toute écriture", async () => {
     const snapshots = JSON.stringify({ version: 1, enabledAt: at, backupAt: at, items: [] });
-    const local = store({ ...entries(2), [SNAPSHOTS_KEY]: snapshots });
-    const hub = github({ [CHOSEN]: await sealed(entries(1)) });
-    const prepared = await prepare(CHOSEN, local, hub);
-    expect(prepared.preserved).toEqual(["Instantanés quotidiens"]);
-    const outcome = await execute(prepared, local, hub);
+    const registry = JSON.stringify(emptyRegistry());
+    const bare = await sealed(entries(1));
+    for (const [key, value, label] of [[SNAPSHOTS_KEY, snapshots, "Instantanés quotidiens"], [REGISTRY_KEY, registry, "Gestion financière"]] as const) {
+      const local = store({ ...entries(2), [key]: value });
+      const beforeAll = JSON.stringify([...local.map.entries()]);
+      const hub = github({ [CHOSEN]: bare });
+      await expect(prepare(CHOSEN, local, hub)).rejects.toThrow(new RegExp(`ne contient pas la section ${label}.*mélangerait`));
+      expect(hub.upload).not.toHaveBeenCalled();
+      expect(JSON.stringify([...local.map.entries()])).toBe(beforeAll);
+    }
+    // La section apparaît dans ce navigateur entre le récapitulatif et la confirmation : rien n'est envoyé ni écrit.
+    const late = store(entries(2));
+    const lateHub = github({ [CHOSEN]: bare });
+    const prepared = await prepare(CHOSEN, late, lateHub);
+    late.map.set(SNAPSHOTS_KEY, snapshots);
+    const changed = late.data();
+    expect(await execute(prepared, late, lateHub)).toMatchObject({ ok: false, stage: "donnees-modifiees" });
+    expect(lateHub.upload).not.toHaveBeenCalled();
+    expect(late.data()).toBe(changed);
+    // Sauvegarde contenant toutes les sections : celles du navigateur sont remplacées par celles de la sauvegarde, sans reste.
+    const full = { ...entries(1), [SNAPSHOTS_KEY]: JSON.stringify({ version: 1, enabledAt: "2026-10-01T08:00:00.000Z", backupAt: "2026-10-01T08:00:00.000Z", items: [] }), [REGISTRY_KEY]: registry };
+    const local = store({ ...entries(2), [SNAPSHOTS_KEY]: snapshots, [REGISTRY_KEY]: registry });
+    const hub = github({ [CHOSEN]: await sealed(full) });
+    const whole = await prepare(CHOSEN, local, hub);
+    expect(whole.absent).toEqual([]);
+    const outcome = await execute(whole, local, hub);
     if (!outcome.ok) throw new Error(outcome.message);
-    expect(local.map.get(SNAPSHOTS_KEY)).toBe(snapshots);
-    expect(outcome.report.preserved).toEqual(["Instantanés quotidiens"]);
+    expect(JSON.parse(local.map.get(SNAPSHOTS_KEY) as string)).toEqual(JSON.parse(full[SNAPSHOTS_KEY] as string));
+    expect(outcome.report.preserved).toEqual([]);
+  });
+
+  it("12. complétude : chaque section obligatoire absente ou invalide est nommée et bloque ; des simulations vides restent une section présente", async () => {
+    const local = store(entries(2));
+    const beforeAll = JSON.stringify([...local.map.entries()]);
+    const seal = async (value: unknown) => (await encryptCompleteBackup(JSON.stringify(value), PHRASE)).content;
+    for (const [field, label] of [["portfolio", "Portefeuille ETF"], ["wealth", "Patrimoine"], ["ledger", "Grand livre"], ["simulations", "Simulations"]] as const) {
+      const partial = JSON.parse(plain(entries(1))) as Record<string, unknown>; delete partial[field];
+      const hub = github({ [CHOSEN]: await seal(partial) });
+      await expect(prepare(CHOSEN, local, hub)).rejects.toThrow(`section obligatoire absente (${label})`);
+      expect(() => planRestoration(JSON.stringify(partial), {})).toThrow(`section obligatoire absente (${label})`);
+      expect(hub.upload).not.toHaveBeenCalled();
+    }
+    const several = JSON.parse(plain(entries(1))) as Record<string, unknown>; delete several["ledger"]; several["simulations"] = null;
+    expect(() => assertRestorableContent(JSON.stringify(several))).toThrow("sections obligatoires absentes (Grand livre, Simulations)");
+    // Section présente mais invalide : le chemin fautif est nommé.
+    const invalid = JSON.parse(plain(entries(1))) as Record<string, unknown>; invalid["simulations"] = [{ id: "" }];
+    await expect(prepare(CHOSEN, local, github({ [CHOSEN]: await seal(invalid) }))).rejects.toThrow(/Sauvegarde invalide : .*simulations/);
+    const badRegistry = { ...(JSON.parse(plain(entries(1))) as Record<string, unknown>), financialRegistry: { version: 9 } };
+    await expect(prepare(CHOSEN, local, github({ [CHOSEN]: await seal(badRegistry) }))).rejects.toThrow("Sauvegarde invalide");
+    expect(() => assertRestorableContent("{tronqué")).toThrow("Sauvegarde illisible");
+    expect(assertRestorableContent(plain(entries(1))).kind).toBe("complete-v2");
+    expect(JSON.stringify([...local.map.entries()])).toBe(beforeAll);
+  });
+
+  it("13. fichier d'essai : la marque inscrite dans le fichier l'exclut, quels que soient son nom, son empreinte et la phrase saisie", async () => {
+    const OTHER = "backups/equilibre-v2-2026-12-17-09-00-00.json.enc";
+    const local = store(entries(2));
+    const beforeAll = JSON.stringify([...local.map.entries()]);
+    const trialPlain = plain(entries(1));
+    const trial = (await encryptCompleteBackup(trialPlain, PHRASE, { trial: true })).content;
+    expect((JSON.parse(trial) as { purpose?: string }).purpose).toBe("essai");
+    for (const phrase of [PHRASE, "une-autre-phrase-secrete"]) {
+      const hub = github({ [OTHER]: trial });
+      await expect(prepare(OTHER, local, hub, phrase)).rejects.toThrow("marque d’essai");
+      expect(hub.upload).not.toHaveBeenCalled();
+    }
+    // La marque est liée au chiffrement : la retirer rend le fichier indéchiffrable, il ne devient pas une sauvegarde.
+    const stripped = JSON.parse(trial) as Record<string, unknown>; delete stripped["purpose"];
+    await expect(prepare(OTHER, local, github({ [OTHER]: JSON.stringify(stripped) }))).rejects.toThrow("Phrase secrète incorrecte ou sauvegarde chiffrée altérée");
+    // L'ajouter à une vraie sauvegarde ne la transforme pas davantage.
+    const forged = JSON.stringify({ ...(JSON.parse(await sealed(entries(1))) as Record<string, unknown>), purpose: "essai" });
+    await expect(decryptCompleteBackup(forged, PHRASE)).rejects.toThrow("Phrase secrète incorrecte");
+    // Le test isolé d'un fichier d'essai reste possible ; une sauvegarde normale garde son enveloppe d'origine, sans marque.
+    expect(await decryptCompleteBackup(trial, PHRASE)).toBe(trialPlain);
+    expect(Object.keys(JSON.parse(await sealed(entries(1))) as object)).not.toContain("purpose");
+    // Le dépôt privé refuse de ranger un fichier d'essai avec les sauvegardes, avant tout appel à GitHub.
+    const fetchSpy = vi.fn();
+    expect(await storeEncryptedBackup(fetchSpy, "jeton-fictif", { filename: OTHER.slice("backups/".length), content: trial })).toMatchObject({ ok: false, step: "contenu" });
+    expect(await storeEncryptedBackup(fetchSpy, "jeton-fictif", { filename: "../autre.json.enc", content: await sealed(entries(1)) })).toMatchObject({ ok: false, step: "contenu" });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(JSON.stringify([...local.map.entries()])).toBe(beforeAll);
+  });
+
+  it("14. envoi réel de la sauvegarde de sécurité (GitHub simulé) : création chiffrée, dépôt privé, relecture, SHA-256 ; tout échec bloque la restauration", async () => {
+    type Mode = "ok" | "reseau" | "droits" | "deja-present" | "relecture-differente" | "relecture-refusee" | "relecture-reseau";
+    const ROOT = "https://api.github.com/repos/shamiherve/equilibre-data/contents/";
+    const chosen = await sealed(entries(1));
+    // GitHub simulé au niveau HTTP : la fonction d'envoi exécutée est celle du serveur réel.
+    const api = (mode: Mode) => {
+      const files = new Map([[CHOSEN, chosen]]);
+      const calls: { method: string; url: string; body: string }[] = [];
+      const reply = (status: number, body: unknown) => new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
+      const fetchImpl = async (url: string, init: { method: "GET" | "PUT"; headers: Record<string, string>; body?: string }) => {
+        calls.push({ method: init.method, url, body: init.body ?? "" });
+        if (!url.startsWith(ROOT)) throw new Error("adresse inattendue");
+        if (init.headers["Authorization"] !== "Bearer jeton-fictif") return reply(401, { message: "Bad credentials" });
+        const path = url.slice(ROOT.length);
+        if (init.method === "PUT") {
+          if (mode === "reseau") throw new TypeError("fetch failed");
+          if (mode === "droits") return reply(403, { message: "Resource not accessible by integration" });
+          const body = JSON.parse(init.body ?? "{}") as { content: string; sha?: string };
+          if (mode === "deja-present" && !files.has(path)) files.set(path, "contenu-deja-present");
+          if (files.has(path) && body.sha === undefined) return reply(422, { message: "Invalid request.\n\n\"sha\" wasn't supplied." });
+          files.set(path, new TextDecoder().decode(Uint8Array.from(atob(body.content), c => c.charCodeAt(0))));
+          return reply(201, { content: { sha: "fictif" } });
+        }
+        if (mode === "relecture-reseau") throw new TypeError("fetch failed");
+        if (mode === "relecture-refusee") return reply(500, { message: "Server Error" });
+        const content = files.get(path);
+        if (content === undefined) return reply(404, { message: "Not Found" });
+        return reply(200, mode === "relecture-differente" ? content.replace(/"ciphertext":"../, '"ciphertext":"zz') : content);
+      };
+      const upload = vi.fn(({ data }: { data: { filename: string; content: string } }) => storeEncryptedBackup(fetchImpl, "jeton-fictif", data));
+      const download = vi.fn(async ({ data }: { data: { path: string } }): Promise<EncryptedDownloadResult> => {
+        const content = files.get(data.path);
+        if (content === undefined) return { ok: false, message: `Fichier absent du dépôt privé : ${data.path} (GitHub 404)`, downloadedAt: at };
+        return { ok: true, path: data.path, filename: data.path.slice("backups/".length), content, size: content.length, sha256: await sha256(content), downloadedAt: at };
+      });
+      return { files, calls, upload, download };
+    };
+
+    // Parcours complet réussi.
+    const local = store(entries(2, 5));
+    const hub = api("ok");
+    const outcome = await execute(await prepare(CHOSEN, local, hub), local, hub);
+    if (!outcome.ok || !outcome.report.safety) throw new Error("restauration avec sauvegarde de sécurité attendue");
+    expect(hub.calls.map(c => c.method)).toEqual(["PUT", "GET"]);
+    expect(hub.calls.every(c => c.url === `${ROOT}${outcome.report.safety?.path}`)).toBe(true);
+    expect(outcome.report.safety.path).toMatch(/^backups\/equilibre-v2-\d{4}(-\d{2}){5}\.json\.enc$/);
+    const put = JSON.parse(hub.calls[0]?.body ?? "{}") as Record<string, unknown>;
+    // Aucun sha transmis : GitHub ne peut que créer, jamais remplacer. Seule l'enveloppe chiffrée part.
+    expect(Object.keys(put).sort()).toEqual(["content", "message"]);
+    const stored = hub.files.get(outcome.report.safety.path) as string;
+    expect(outcome.report.safety.sha256).toBe(await sha256(stored));
+    expect(JSON.stringify(hub.calls)).not.toContain(PHRASE);
+    expect(stored).not.toContain("depot-fictif");
+    const kept = parseRestoration(await decryptCompleteBackup(stored, PHRASE));
+    if (kept.kind !== "complete-v2") throw new Error("v2 attendue");
+    expect(kept.backup.ledger.events).toHaveLength(2);
+    expect(hub.files.get(CHOSEN)).toBe(chosen);
+
+    // Chaque échec de l'envoi ou de sa vérification : aucune restauration ne commence.
+    const expected: Record<Exclude<Mode, "ok">, string> = {
+      reseau: "Envoi échoué", droits: "Droits insuffisants", "deja-present": "Un fichier porte déjà ce nom",
+      "relecture-differente": "identité cryptographique diffère", "relecture-refusee": "relecture impossible", "relecture-reseau": "vérification impossible",
+    };
+    for (const mode of Object.keys(expected) as Exclude<Mode, "ok">[]) {
+      const browser = store(entries(2, 5));
+      const beforeAll = JSON.stringify([...browser.map.entries()]);
+      const failing = api(mode);
+      const failed = await execute(await prepare(CHOSEN, browser, failing), browser, failing);
+      expect(failed, mode).toMatchObject({ ok: false, stage: "sauvegarde-securite", dataIntact: true, safety: null });
+      if (failed.ok) throw new Error("blocage attendu");
+      expect(failed.message, mode).toContain(expected[mode]);
+      expect(failed.message).toContain("La restauration est bloquée");
+      // Rien n'a été écrit dans le navigateur, pas même le journal ni la copie de sécurité locale.
+      expect(JSON.stringify([...browser.map.entries()]), mode).toBe(beforeAll);
+      expect(failing.calls.every(c => c.method === "PUT" || c.method === "GET")).toBe(true);
+      expect(failing.files.get(CHOSEN)).toBe(chosen);
+      if (mode === "deja-present") expect([...failing.files.values()]).toContain("contenu-deja-present");
+    }
   });
 });

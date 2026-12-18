@@ -3,6 +3,11 @@ import { z } from "zod";
 export const ENCRYPTED_BACKUP_FORMAT = "equilibre-encrypted-backup";
 export const PBKDF2_ITERATIONS = 600_000;
 const AAD = new TextEncoder().encode("equilibre-full-backup-v2");
+/**
+ * Un fichier d'essai porte la marque `purpose: "essai"`, liée au chiffrement : la retirer rend le fichier
+ * indéchiffrable. Une sauvegarde normale ne porte aucune marque, son enveloppe reste celle d'origine.
+ */
+const TRIAL_AAD = new TextEncoder().encode("equilibre-full-backup-v2|essai");
 
 export const encryptedBackupEnvelopeSchema = z.object({
   format: z.literal(ENCRYPTED_BACKUP_FORMAT),
@@ -15,6 +20,7 @@ export const encryptedBackupEnvelopeSchema = z.object({
   salt: z.string().min(1),
   iv: z.string().min(1),
   ciphertext: z.string().min(1),
+  purpose: z.literal("essai").optional(),
 }).strict();
 
 export type EncryptedBackupEnvelope = z.infer<typeof encryptedBackupEnvelopeSchema>;
@@ -41,12 +47,12 @@ async function deriveKey(passphrase: string, salt: Uint8Array<ArrayBuffer>, iter
   );
 }
 
-export async function encryptCompleteBackup(plainJson: string, passphrase: string): Promise<{ content: string; envelope: EncryptedBackupEnvelope }> {
+export async function encryptCompleteBackup(plainJson: string, passphrase: string, options: { trial?: boolean } = {}): Promise<{ content: string; envelope: EncryptedBackupEnvelope }> {
   if (passphrase.length < 12) throw new Error("La phrase secrète doit contenir au moins 12 caractères.");
   const salt = crypto.getRandomValues(new Uint8Array(32));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await deriveKey(passphrase, salt, PBKDF2_ITERATIONS);
-  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: AAD, tagLength: 128 }, key, new TextEncoder().encode(plainJson));
+  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: options.trial ? TRIAL_AAD : AAD, tagLength: 128 }, key, new TextEncoder().encode(plainJson));
   const envelope: EncryptedBackupEnvelope = {
     format: ENCRYPTED_BACKUP_FORMAT,
     version: 1,
@@ -58,6 +64,7 @@ export async function encryptCompleteBackup(plainJson: string, passphrase: strin
     salt: bytesToBase64(salt),
     iv: bytesToBase64(iv),
     ciphertext: bytesToBase64(new Uint8Array(encrypted)),
+    ...(options.trial ? { purpose: "essai" as const } : {}),
   };
   return { envelope, content: JSON.stringify(envelope) };
 }
@@ -67,7 +74,7 @@ export async function decryptCompleteBackup(content: string, passphrase: string)
   try {
     const key = await deriveKey(passphrase, base64ToBytes(envelope.salt), envelope.iterations);
     const decrypted = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: base64ToBytes(envelope.iv), additionalData: AAD, tagLength: 128 },
+      { name: "AES-GCM", iv: base64ToBytes(envelope.iv), additionalData: envelope.purpose === "essai" ? TRIAL_AAD : AAD, tagLength: 128 },
       key,
       base64ToBytes(envelope.ciphertext),
     );
@@ -75,6 +82,11 @@ export async function decryptCompleteBackup(content: string, passphrase: string)
   } catch {
     throw new Error("Phrase secrète incorrecte ou sauvegarde chiffrée altérée.");
   }
+}
+
+/** Vrai si le fichier chiffré se déclare lui-même fichier d'essai : il ne doit jamais être restauré ni rangé avec les sauvegardes. */
+export function isTrialBackup(content: string): boolean {
+  try { return encryptedBackupEnvelopeSchema.parse(JSON.parse(content)).purpose === "essai"; } catch { return false; }
 }
 
 export function encryptedBackupFilename(exportedAt: string) {

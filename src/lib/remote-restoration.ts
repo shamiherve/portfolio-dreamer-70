@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { checkBackupReadiness, createGuardedEncryptedBackup } from "./backup-guard";
 import { parseRestoration, restoreBackup, snapshot, type CompleteBackup } from "./backup-restoration";
-import { decryptCompleteBackup } from "./encrypted-backup";
+import { decryptCompleteBackup, isTrialBackup } from "./encrypted-backup";
 import { atomicLocalWrite, DATA_KEYS, type LocalStorageAccess } from "./local-transaction";
 import { REGISTRY_KEY } from "./financial-registry";
 import { SNAPSHOTS_KEY } from "./performance";
@@ -36,8 +36,8 @@ export type PreparedRestoration = {
   test: RemoteRestorationResult;
   exportedAt: string;
   contents: { label: string; value: number }[];
-  /** Sections absentes de la sauvegarde : les données actuelles de ce navigateur sont conservées. */
-  preserved: string[];
+  /** Sections facultatives absentes de la sauvegarde comme de ce navigateur : rien n'est mélangé. */
+  absent: string[];
   safety: SafetyPlan;
   /** Gardés en mémoire seulement, jamais affichés ni enregistrés. */
   plainJson: string;
@@ -105,13 +105,36 @@ function contentsOf(backup: CompleteBackup) {
   ];
 }
 
+/** Sections que toute sauvegarde complète v2 contient, même vides (une liste de simulations vide reste une section présente). */
+const REQUIRED_SECTIONS = [["portfolio", "Portefeuille ETF"], ["wealth", "Patrimoine"], ["ledger", "Grand livre"], ["simulations", "Simulations"]] as const;
+/** Sections que le format v2 n'écrit que si le navigateur d'origine les contenait. */
+const OPTIONAL_SECTIONS = [["financialRegistry", "Gestion financière", REGISTRY_KEY], ["snapshots", "Instantanés quotidiens", SNAPSHOTS_KEY]] as const;
+
+/** Une section obligatoire absente ou invalide est nommée et bloque, avant toute préparation. */
+export function assertRestorableContent(plainJson: string) {
+  let raw: unknown;
+  try { raw = JSON.parse(plainJson); } catch { throw new Error("Sauvegarde illisible : contenu déchiffré mal formé. Restauration refusée"); }
+  const record = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  // Les autres formats et versions gardent leur refus existant (« seule une sauvegarde complète v2 »).
+  if (record["format"] === "equilibre-full-backup" && record["version"] === 2) {
+    const missing = REQUIRED_SECTIONS.filter(([key]) => record[key] === undefined || record[key] === null).map(([, label]) => label);
+    if (missing.length) throw new Error(`Sauvegarde incomplète : section${missing.length > 1 ? "s" : ""} obligatoire${missing.length > 1 ? "s" : ""} absente${missing.length > 1 ? "s" : ""} (${missing.join(", ")}). Restauration refusée`);
+  }
+  try { return parseRestoration(plainJson); }
+  catch (cause) { throw new Error(`Sauvegarde invalide : ${reason(cause, "contenu non conforme")}. Restauration refusée`); }
+}
+
 /**
  * Prépare toutes les sections en mémoire avec le restoreBackup existant, sans rien écrire dans le navigateur :
  * la sauvegarde seule doit former un portefeuille complet et cohérent, puis l'état final prévu aussi.
  */
 export function planRestoration(plainJson: string, current: Values) {
-  const restoration = parseRestoration(plainJson);
+  const restoration = assertRestorableContent(plainJson);
   if (restoration.kind !== "complete-v2") throw new Error("Version non prise en charge : seule une sauvegarde complète v2 peut être restaurée");
+  // Jamais de mélange : une section que la sauvegarde n'a pas ne peut pas être complétée par celle de ce navigateur.
+  const without = OPTIONAL_SECTIONS.filter(([field]) => restoration.backup[field] === undefined);
+  const mixed = without.filter(([, , key]) => (current[key] ?? null) !== null).map(([, label]) => label);
+  if (mixed.length) throw new Error(`Sauvegarde incomplète pour ce navigateur : elle ne contient pas la section ${mixed.join(" ni la section ")}, alors que ce navigateur en contient une. La restaurer mélangerait ses données avec vos données actuelles : restauration refusée`);
   const alone = memory({});
   restoreBackup(alone, restoration, snapshot(alone));
   const own = checkBackupReadiness(alone);
@@ -121,11 +144,7 @@ export function planRestoration(plainJson: string, current: Values) {
   catch (cause) { throw new Error(`Préparation en mémoire refusée : ${reason(cause, "données incohérentes")}`); }
   const final = checkBackupReadiness(target);
   if (!final.ok) throw new Error(`L’état restauré serait ${KIND[final.kind]} (${final.section}) : restauration refusée`);
-  const planned = snapshot(target);
-  const preserved: string[] = [];
-  if (!restoration.backup.financialRegistry && planned[REGISTRY_KEY] !== null) preserved.push("Gestion financière");
-  if (!restoration.backup.snapshots && planned[SNAPSHOTS_KEY] !== null) preserved.push("Instantanés quotidiens");
-  return { backup: restoration.backup, planned, preserved };
+  return { backup: restoration.backup, planned: snapshot(target), absent: without.map(([, label]) => label) };
 }
 
 /** Ce qu'exige la sauvegarde de sécurité pour l'état actuel, sans rien chiffrer ni envoyer. */
@@ -140,14 +159,18 @@ export function safetyPlan(storage: Pick<Storage, "getItem">): SafetyPlan {
 export async function prepareRemoteRestoration(input: { path: string; passphrase: string; download: Download; storage: ReadableStorage }): Promise<PreparedRestoration> {
   const { path, passphrase, download, storage } = input;
   if (!testableBackupName(path)) throw new Error("Fichier non admissible : seuls les fichiers du dossier backups/ nommés equilibre-v2-AAAA-MM-JJ-HH-MM-SS.json.enc peuvent être restaurés");
-  let content = null as string | null;
-  const test = await runRemoteRestorationTest({ path, passphrase, storage, download: async request => { const file = await download(request); if (file.ok) content = file.content; return file; } });
-  if (content === null) throw new Error("Contenu chiffré indisponible");
-  if (knownTestContent(await gitBlobSha(content))) throw new Error("Fichier d’essai identifié : il ne peut pas être restauré");
-  const plainJson = await decryptCompleteBackup(content, passphrase);
+  const file = await download({ data: { path } });
+  if (!file.ok) throw new Error(file.message);
+  if (file.path !== path) throw new Error("Le fichier reçu n’est pas celui qui a été demandé");
+  // Fichiers d'essai écartés avant même la phrase secrète : marque inscrite dans le fichier, puis identité Git connue.
+  if (isTrialBackup(file.content)) throw new Error("Fichier d’essai (marque d’essai inscrite dans le fichier) : il ne peut jamais être restauré");
+  if (knownTestContent(await gitBlobSha(file.content))) throw new Error("Fichier d’essai identifié : il ne peut pas être restauré");
+  const plainJson = await decryptCompleteBackup(file.content, passphrase);
+  assertRestorableContent(plainJson);
+  const test = await runRemoteRestorationTest({ path, passphrase, storage, download: async () => file });
   const expected = snapshot(storage);
   const plan = planRestoration(plainJson, expected);
-  return { path, test, exportedAt: plan.backup.exportedAt, contents: contentsOf(plan.backup), preserved: plan.preserved, safety: safetyPlan(storage), plainJson, expected, planned: plan.planned };
+  return { path, test, exportedAt: plan.backup.exportedAt, contents: contentsOf(plan.backup), absent: plan.absent, safety: safetyPlan(storage), plainJson, expected, planned: plan.planned };
 }
 
 /** Sauvegarde de l'état actuel : garde-fou, chiffrement local, envoi, puis présence et intégrité contrôlées deux fois. */
@@ -181,9 +204,9 @@ function verifyRestored(storage: Pick<Storage, "getItem">, prepared: PreparedRes
   if (!readiness.ok) return { problem: `les données relues sont ${KIND[readiness.kind]}s (${readiness.section})` };
   const comparison = compareWithCurrentData(prepared.plainJson, storage);
   if (!comparison.available) return { problem: comparison.reason };
-  const different = comparison.sections.find(section => !section.identical && !prepared.preserved.includes(section.label));
+  const different = comparison.sections.find(section => !section.identical);
   if (different) return { problem: `la section « ${different.label} » relue diffère de la sauvegarde` };
-  const wrong = comparison.counts.find(row => row.backup !== row.current && !prepared.preserved.includes(row.label));
+  const wrong = comparison.counts.find(row => row.backup !== row.current);
   if (wrong) return { problem: `${wrong.label} : ${wrong.current} relus pour ${wrong.backup} attendus` };
   return { counts: comparison.counts.map(row => ({ label: row.label, backup: row.backup, restored: row.current })) };
 }
@@ -229,7 +252,7 @@ export async function executeRemoteRestoration(input: {
 
   const report: RestorationReport = {
     version: 1, restoredAt: (input.now ?? (() => new Date()))().toISOString(), path: prepared.path, sha256: prepared.test.sha256,
-    backupExportedAt: prepared.exportedAt, counts: verified.counts, preserved: prepared.preserved,
+    backupExportedAt: prepared.exportedAt, counts: verified.counts, preserved: [],
     safety: safetyBackup, safetyNote: safety.status === "sans-objet" ? safety.reason : null,
   };
   let reportSaved = true;
