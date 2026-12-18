@@ -5,7 +5,7 @@ import { BackupCompatibilityError, classifyBackupError } from "./backup-compatib
 import { migrateBackup } from "./backup-migrations";
 import { decryptCompleteBackup, isTrialBackup } from "./encrypted-backup";
 import { atomicLocalWrite, DATA_KEYS, type LocalStorageAccess } from "./local-transaction";
-import { knownTestContent, testableBackupName, type EncryptedDownloadResult } from "./remote-backups";
+import { backupPath, knownTestContent, testableBackupName, type EncryptedDownloadResult } from "./remote-backups";
 import { compareWithCurrentData, runRemoteRestorationTest, type RemoteRestorationResult } from "./remote-restoration-test";
 
 /**
@@ -20,7 +20,7 @@ export const LAST_RESTORATION_KEY = "equilibre.last-restoration.v1";
 type Values = Record<string, string | null>;
 type Download = (request: { data: { path: string } }) => Promise<EncryptedDownloadResult>;
 type UploadResponse = { ok: true; path: string; size: number; sha256: string } | { ok: false; message: string };
-type Upload = (input: { data: { filename: string; content: string } }) => Promise<UploadResponse>;
+type Upload = (input: { data: { filename: string; content: string; origin?: "manuelle" | "automatique" | "securite" } }) => Promise<UploadResponse>;
 type ReadableStorage = Pick<Storage, "getItem" | "key" | "length">;
 
 export type SafetyPlan =
@@ -180,11 +180,11 @@ async function createSafetyBackup(storage: Pick<Storage, "getItem">, passphrase:
   const refused = (message: string): SafetyOutcome => ({ status: "bloquee", message: `Sauvegarde de sécurité impossible : ${message}. La restauration est bloquée.` });
   try {
     let sent = null as { filename: string; content: string } | null;
-    const outcome = await createGuardedEncryptedBackup(storage, passphrase, input => { sent = input.data; return upload(input); });
+    const outcome = await createGuardedEncryptedBackup(storage, passphrase, input => { sent = input.data; return upload({ data: { ...input.data, origin: "securite" } }); });
     if (outcome.status === "blocked") { const plan = safetyPlan(storage); return plan.status === "requise" ? refused("données actuelles refusées par le garde-fou") : plan; }
     const response = outcome.response;
     if (!response.ok) return refused(reason(new Error(response.message), "envoi refusé"));
-    if (!sent || response.path !== `backups/${sent.filename}`) return refused("le fichier créé n’est pas celui qui a été envoyé");
+    if (!sent || response.path !== backupPath("securite", sent.filename)) return refused("le fichier créé n’est pas celui qui a été envoyé");
     const sentHash = await sha256Hex(sent.content);
     if (response.sha256 !== sentHash) return refused("l’identité SHA-256 relue par GitHub diffère du contenu envoyé");
     const back = await download({ data: { path: response.path } });

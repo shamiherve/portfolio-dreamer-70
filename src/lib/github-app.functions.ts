@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { encryptedBackupEnvelopeSchema } from "./encrypted-backup";
-import { fetchRemoteBackupList, storeEncryptedBackup, testableBackupPathSchema, uploadContentProblem, type EncryptedDownloadResult, type EncryptedUploadResult, type RemoteBackupList } from "./remote-backups";
+import { fetchRemoteBackupList, storeEncryptedBackup, testableBackupName, testableBackupPathSchema, uploadContentProblem, type EncryptedDownloadResult, type EncryptedUploadResult, type RemoteBackupList } from "./remote-backups";
 
 const REPOSITORY = "shamiherve/equilibre-data";
 const API_VERSION = "2026-03-10";
@@ -284,6 +284,8 @@ export const testGithubAppWrite = createServerFn({ method: "POST" }).handler(asy
 const encryptedUploadInput = z.object({
   filename: z.string().regex(/^equilibre-v2-\d{4}-\d{2}-\d{2}-\d{2}-\d{2}-\d{2}\.json\.enc$/),
   content: z.string().min(1).max(30 * 1024 * 1024),
+  /** Dossier de rangement ; les copies protégées ne passent jamais par un envoi. */
+  origin: z.enum(["manuelle", "automatique", "securite"]).default("manuelle"),
 }).strict();
 
 /** Reçoit exclusivement l'enveloppe chiffrée ; ne remplace ni ne supprime jamais une sauvegarde. */
@@ -350,7 +352,7 @@ export const downloadEncryptedBackupForTest = createServerFn({ method: "POST" })
       const content = await response.text();
       encryptedBackupEnvelopeSchema.parse(JSON.parse(content));
       if (!content.length) return { ok: false, message: "Le fichier chiffré téléchargé est vide.", downloadedAt };
-      return { ok: true, path: data.path, filename: data.path.slice("backups/".length), content, size: new TextEncoder().encode(content).length, sha256: await sha256Hex(content), downloadedAt };
+      return { ok: true, path: data.path, filename: testableBackupName(data.path) ?? data.path, content, size: new TextEncoder().encode(content).length, sha256: await sha256Hex(content), downloadedAt };
     } catch (error) {
       return { ok: false, message: error instanceof Error ? `Téléchargement ou validation du fichier chiffré impossible : ${error.message}` : "Téléchargement du fichier chiffré impossible.", downloadedAt };
     }

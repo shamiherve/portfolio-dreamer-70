@@ -89,12 +89,10 @@ async function deriveKey(passphrase: string, salt: Uint8Array<ArrayBuffer>, iter
   );
 }
 
-export async function encryptCompleteBackup(plainJson: string, passphrase: string, options: { trial?: boolean } = {}): Promise<{ content: string; envelope: EncryptedBackupEnvelope }> {
-  if (passphrase.length < 12) throw new Error("La phrase secrète doit contenir au moins 12 caractères.");
-  const salt = crypto.getRandomValues(new Uint8Array(32));
+async function seal(plainJson: string, key: CryptoKey, salt: Uint8Array, trial: boolean): Promise<{ content: string; envelope: EncryptedBackupEnvelope }> {
+  // IV unique à chaque chiffrement, y compris lorsque la clé de session est réutilisée.
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveKey(passphrase, salt, PBKDF2_ITERATIONS);
-  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad(2, options.trial === true), tagLength: 128 }, key, new TextEncoder().encode(plainJson));
+  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad(2, trial), tagLength: 128 }, key, new TextEncoder().encode(plainJson));
   const envelope: EncryptedBackupEnvelope = {
     format: ENCRYPTED_BACKUP_FORMAT,
     version: 1,
@@ -106,9 +104,39 @@ export async function encryptCompleteBackup(plainJson: string, passphrase: strin
     salt: bytesToBase64(salt),
     iv: bytesToBase64(iv),
     ciphertext: bytesToBase64(new Uint8Array(encrypted)),
-    ...(options.trial ? { purpose: "essai" as const } : {}),
+    ...(trial ? { purpose: "essai" as const } : {}),
   };
   return { envelope, content: JSON.stringify(envelope) };
+}
+
+export async function encryptCompleteBackup(plainJson: string, passphrase: string, options: { trial?: boolean } = {}): Promise<{ content: string; envelope: EncryptedBackupEnvelope }> {
+  if (passphrase.length < 12) throw new Error("La phrase secrète doit contenir au moins 12 caractères.");
+  const salt = crypto.getRandomValues(new Uint8Array(32));
+  return seal(plainJson, await deriveKey(passphrase, salt, PBKDF2_ITERATIONS), salt, options.trial === true);
+}
+
+/**
+ * Clé de session : dérivée une fois de la phrase secrète avec un sel aléatoire propre à la session, non extractible,
+ * gardée en mémoire seulement. Elle remplace la phrase pour les sauvegardes de la session : la phrase peut être oubliée
+ * aussitôt. Chaque fichier reste lisible avec la phrase seule, puisque l'enveloppe porte le sel.
+ */
+export type BackupSessionKey = { readonly key: CryptoKey; readonly salt: string };
+export async function deriveSessionKey(passphrase: string): Promise<BackupSessionKey> {
+  if (passphrase.length < 12) throw new Error("La phrase secrète doit contenir au moins 12 caractères.");
+  const salt = crypto.getRandomValues(new Uint8Array(32));
+  return { key: await deriveKey(passphrase, salt, PBKDF2_ITERATIONS), salt: bytesToBase64(salt) };
+}
+export function encryptWithSessionKey(plainJson: string, session: BackupSessionKey) {
+  return seal(plainJson, session.key, base64ToBytes(session.salt), false);
+}
+/** Relecture d'un fichier chiffré pendant cette session, sans la phrase : uniquement s'il porte le sel de la session. */
+export async function decryptWithSessionKey(content: string, session: BackupSessionKey): Promise<string> {
+  const envelope = readEncryptedEnvelope(content);
+  if (envelope.salt !== session.salt || envelope.iterations !== PBKDF2_ITERATIONS) throw new Error("Ce fichier n’a pas été chiffré pendant cette session.");
+  try {
+    const decrypted = await crypto.subtle.decrypt({ name: "AES-GCM", iv: base64ToBytes(envelope.iv), additionalData: aad(envelope.backupVersion, envelope.purpose === "essai"), tagLength: 128 }, session.key, base64ToBytes(envelope.ciphertext));
+    return new TextDecoder().decode(decrypted);
+  } catch { throw new Error("Sauvegarde chiffrée altérée."); }
 }
 
 export async function decryptCompleteBackup(content: string, passphrase: string): Promise<string> {

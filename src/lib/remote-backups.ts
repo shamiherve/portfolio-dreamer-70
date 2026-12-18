@@ -3,7 +3,7 @@ import { encryptedBackupEnvelopeSchema, isTrialBackup } from "./encrypted-backup
 
 /** Dépôt privé unique des sauvegardes : aucune autre cible n'est jamais interrogée. */
 export const BACKUP_REPOSITORY = "shamiherve/equilibre-data";
-const API_ROOT = `https://api.github.com/repos/${BACKUP_REPOSITORY}`;
+export const API_ROOT = `https://api.github.com/repos/${BACKUP_REPOSITORY}`;
 const API_VERSION = "2026-03-10";
 /** Une requête de date par fichier : au-delà, la date du commit reste « non chargée » plutôt que supposée. */
 export const MAX_COMMIT_LOOKUPS = 40;
@@ -20,6 +20,8 @@ export type RemoteBackupFile = {
   kindLabel: string;
   /** Ce qui établit la nature affichée, ou pourquoi elle ne l'est pas. */
   kindBasis: string;
+  /** Origine déduite du seul dossier : manuelle, automatique, de sécurité ou protégée ; null hors de ces dossiers. */
+  origin: BackupOrigin | null;
   /** Heure UTC inscrite dans le nom par le navigateur qui a créé le fichier. */
   nameDate: string | null;
   /** Heure du dernier commit GitHub ayant enregistré ce fichier. */
@@ -71,14 +73,30 @@ export function nameDate(name: string): string | null {
 }
 
 /**
- * Seuls chemins admis au test de restauration isolé : dossier backups/ du dépôt privé, sans sous-dossier,
- * et nom strictement au format daté produit par l'application (date réelle). Renvoie le nom, sinon null.
+ * Rangement des sauvegardes dans le dépôt privé : l'origine d'un fichier se lit dans son dossier, sans jamais ouvrir
+ * son contenu. La racine backups/ reste celle des sauvegardes manuelles, y compris celles créées avant ce rangement.
+ */
+export const BACKUP_FOLDERS = { manuelle: "backups/", automatique: "backups/auto/", securite: "backups/securite/", protegee: "backups/protegees/" } as const;
+export type BackupOrigin = keyof typeof BACKUP_FOLDERS;
+export const BACKUP_ORIGINS = ["manuelle", "automatique", "securite", "protegee"] as const satisfies readonly BackupOrigin[];
+export const ORIGIN_LABEL: Record<BackupOrigin, string> = { manuelle: "Manuelle", automatique: "Automatique", securite: "Sécurité avant restauration", protegee: "Protégée" };
+
+/** Origine et nom d'un chemin admis, sinon null : un des quatre dossiers exactement, et un nom daté réel. */
+export function backupLocation(path: string): { origin: BackupOrigin; name: string } | null {
+  const slash = path.lastIndexOf("/");
+  const folder = path.slice(0, slash + 1), name = path.slice(slash + 1);
+  const origin = BACKUP_ORIGINS.find(o => BACKUP_FOLDERS[o] === folder);
+  return origin && nameDate(name) ? { origin, name } : null;
+}
+export const backupPath = (origin: BackupOrigin, filename: string) => `${BACKUP_FOLDERS[origin]}${filename}`;
+
+/**
+ * Seuls chemins admis au test, à la restauration et à l'archivage : un des dossiers de sauvegarde du dépôt privé
+ * et un nom strictement au format daté produit par l'application (date réelle). Renvoie le nom, sinon null.
  * Être admissible ne dit rien de la validité du contenu : seul le test l'établit.
  */
 export function testableBackupName(path: string): string | null {
-  if (!path.startsWith("backups/")) return null;
-  const name = path.slice("backups/".length);
-  return nameDate(name) ? name : null;
+  return backupLocation(path)?.name ?? null;
 }
 export const testableBackupPathSchema = z.string().max(80).refine(path => testableBackupName(path) !== null, "Chemin de sauvegarde non admissible.");
 
@@ -103,6 +121,15 @@ export function classifyRemoteFile(path: string, blobSha: string, size: number |
   }
   const name = path.slice(path.lastIndexOf("/") + 1);
   if (/^(tests|essais)\//.test(path)) return { kind: "essai", kindLabel: "Fichier d’essai", kindBasis: "Établi par son emplacement : dossier réservé aux essais." };
+  const located = backupLocation(path);
+  if (located && located.origin !== "manuelle") {
+    const basis: Record<Exclude<BackupOrigin, "manuelle">, string> = {
+      automatique: "Établi par son emplacement : dossier des sauvegardes automatiques, soumis à la politique de conservation.",
+      securite: "Établi par son emplacement : état sauvegardé juste avant une restauration, jamais supprimé automatiquement.",
+      protegee: "Établi par son emplacement : copie protégée à votre demande, jamais supprimée automatiquement.",
+    };
+    return { kind: "chiffree", kindLabel: `Sauvegarde ${located.origin === "automatique" ? "automatique" : located.origin === "securite" ? "de sécurité" : "protégée"} · contenu non lu`, kindBasis: basis[located.origin] };
+  }
   if (path === `backups/${name}` && BACKUP_NAME.test(name)) {
     return {
       kind: "chiffree",
@@ -137,7 +164,7 @@ const commitsSchema = z.array(z.object({ commit: z.object({ committer: z.object(
 
 type Fetch = (url: string, init: { method: "GET"; headers: Record<string, string>; signal?: AbortSignal }) => Promise<Response>;
 
-const headers = (token: string) => ({
+export const githubHeaders = (token: string) => ({
   Accept: "application/vnd.github+json",
   Authorization: `Bearer ${token}`,
   "X-GitHub-Api-Version": API_VERSION,
@@ -163,7 +190,7 @@ const isoOrNull = (value: string | undefined) => {
  */
 export async function fetchRemoteBackupList(fetchImpl: Fetch, token: string, now: () => Date = () => new Date()): Promise<RemoteBackupList> {
   const checkedAt = now().toISOString();
-  const get = (url: string) => fetchImpl(url, { method: "GET", headers: headers(token), signal: AbortSignal.timeout(15000) });
+  const get = (url: string) => fetchImpl(url, { method: "GET", headers: githubHeaders(token), signal: AbortSignal.timeout(15000) });
 
   let response: Response;
   try { response = await get(`${API_ROOT}/git/trees/HEAD?recursive=1`); }
@@ -192,6 +219,7 @@ export async function fetchRemoteBackupList(fetchImpl: Fetch, token: string, now
     return {
       name, path: entry.path, size, blobSha: entry.sha, fileType: fileType(name),
       ...classifyRemoteFile(entry.path, entry.sha, size),
+      origin: backupLocation(entry.path)?.origin ?? null,
       nameDate: nameDate(name), commitDate: null, commitModified: false, commitNote: null,
     };
   });
@@ -234,15 +262,15 @@ export function uploadContentProblem(content: string): string | null {
   return isTrialBackup(content) ? "Fichier d’essai : il ne peut pas être rangé avec les sauvegardes du dépôt privé." : null;
 }
 
-type WriteFetch = (url: string, init: { method: "GET" | "PUT"; headers: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<Response>;
-const sha256Hex = async (value: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))), byte => byte.toString(16).padStart(2, "0")).join("");
-const textToBase64 = (value: string) => {
+export type WriteFetch = (url: string, init: { method: "GET" | "PUT" | "DELETE"; headers: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<Response>;
+export const sha256Hex = async (value: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))), byte => byte.toString(16).padStart(2, "0")).join("");
+export const textToBase64 = (value: string) => {
   const bytes = new TextEncoder().encode(value);
   let binary = "";
   for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
   return btoa(binary);
 };
-async function providerError(response: Response) {
+export async function providerError(response: Response) {
   const detail = await providerMessage(response);
   return detail ? `GitHub (${response.status}) : ${detail}` : `GitHub a répondu avec le statut ${response.status}.`;
 }
@@ -251,22 +279,22 @@ async function providerError(response: Response) {
  * Envoi d'une sauvegarde chiffrée : création sans remplacement (aucun sha transmis, donc refus de GitHub si le
  * fichier existe), relecture du fichier créé et comparaison SHA-256. Uniquement PUT et GET, jamais de suppression.
  */
-export async function storeEncryptedBackup(fetchImpl: WriteFetch, token: string, data: { filename: string; content: string }, now: () => Date = () => new Date()): Promise<EncryptedUploadResult> {
+export async function storeEncryptedBackup(fetchImpl: WriteFetch, token: string, data: { filename: string; content: string; origin?: BackupOrigin }, now: () => Date = () => new Date()): Promise<EncryptedUploadResult> {
   const uploadedAt = now().toISOString();
   const fail = (step: Extract<EncryptedUploadResult, { ok: false }>["step"], message: string): EncryptedUploadResult => ({ ok: false, step, message, filename: data.filename, uploadedAt });
-  const path = `backups/${data.filename}`;
-  if (!testableBackupName(path)) return fail("contenu", "Nom de sauvegarde non conforme : envoi refusé.");
+  const path = backupPath(data.origin ?? "manuelle", data.filename);
+  if (backupLocation(path)?.name !== data.filename) return fail("contenu", "Nom de sauvegarde non conforme : envoi refusé.");
   const problem = uploadContentProblem(data.content);
   if (problem) return fail("contenu", problem);
 
   const url = `${API_ROOT}/contents/${path}`;
-  const writeHeaders = (accept = "application/vnd.github+json") => ({ ...headers(token), Accept: accept, "Content-Type": "application/json", "User-Agent": "Equilibre-GitHub-App-Test" });
+  const writeHeaders = (accept = "application/vnd.github+json") => ({ ...githubHeaders(token), Accept: accept, "Content-Type": "application/json", "User-Agent": "Equilibre-GitHub-App-Test" });
   const raw = () => fetchImpl(url, { method: "GET", headers: writeHeaders("application/vnd.github.raw+json"), signal: AbortSignal.timeout(20000) });
   try {
     const response = await fetchImpl(url, {
       method: "PUT",
       headers: writeHeaders(),
-      body: JSON.stringify({ message: `Sauvegarde chiffrée Equilibre ${data.filename}`, content: textToBase64(data.content) }),
+      body: JSON.stringify({ message: `Sauvegarde chiffrée Equilibre ${data.origin && data.origin !== "manuelle" ? `(${ORIGIN_LABEL[data.origin].toLowerCase()}) ` : ""}${data.filename}`, content: textToBase64(data.content) }),
       signal: AbortSignal.timeout(20000),
     });
     if (response.status !== 201) {
