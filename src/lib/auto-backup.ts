@@ -127,6 +127,20 @@ export async function unlockWithRepository(input: { passphrase: string; confirma
   return { session, reference: reference?.path ?? null };
 }
 
+/**
+ * Changement de phrase secrète. L'ancienne phrase doit déchiffrer la sauvegarde de référence ; la nouvelle est
+ * saisie deux fois. Aucune archive existante n'est réécrite : elles restent lisibles avec leur phrase d'origine.
+ * La session rendue ne devient la référence qu'après une première sauvegarde réussie et relue avec la nouvelle phrase.
+ */
+export async function changePassphrase(input: { current: string; next: string; confirmation: string; list: () => Promise<RemoteBackupList>; download: Download; now: number }): Promise<{ session: BackupSession; reference: string }> {
+  if (input.next.length < 12) throw new UnlockError("La nouvelle phrase secrète doit contenir au moins 12 caractères.");
+  if (input.next !== input.confirmation) throw new UnlockError("Les deux saisies de la nouvelle phrase secrète ne correspondent pas.");
+  if (input.next === input.current) throw new UnlockError("La nouvelle phrase secrète est identique à l’actuelle.");
+  const { reference } = await unlockWithRepository({ passphrase: input.current, confirmation: input.current, list: input.list, download: input.download, now: input.now });
+  if (reference === null) throw new UnlockError("Le dépôt ne contient encore aucune sauvegarde : il n’y a aucune phrase à changer. Déverrouillez directement avec la phrase voulue.");
+  return { session: await openBackupSession({ passphrase: input.next, confirmation: input.confirmation, reference: null, now: input.now }), reference };
+}
+
 export type BackupRunOutcome =
   | { status: "creee"; path: string; sha256: string; size: number; at: string; fingerprint: string }
   | { status: "inchangee" }
@@ -292,6 +306,17 @@ export class AutoBackupEngine {
     if (this.running) return { status: "occupee" };
     if (!sessionActive(this.session, this.deps.now())) { await this.lock(); return { status: "verrouillee" }; }
     const outcome = await this.run("manuelle");
+    await this.evaluate(true);
+    return outcome ?? { status: "occupee" };
+  }
+
+  /**
+   * Sauvegarde exigée avant une écriture sensible : rien n'est créé si les données utiles sont identiques à la
+   * dernière sauvegarde réussie ; sinon chiffrement, envoi et relecture, ou « verrouillée » sans session ouverte.
+   */
+  async backupBeforeWrite(): Promise<BackupRunOutcome | { status: "occupee" }> {
+    if (this.running) return { status: "occupee" };
+    const outcome = await this.run("automatique");
     await this.evaluate(true);
     return outcome ?? { status: "occupee" };
   }

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { BACKUP_ACCESS_EVENT } from "./backup-access";
 import { FileQuestion, FlaskConical, LockKeyhole, RefreshCw, ShieldCheck, ShieldPlus } from "lucide-react";
 import { useServerFn } from "@tanstack/react-start";
 import { Button } from "@/components/ui/button";
@@ -65,6 +66,8 @@ export function RemoteBackupList() {
     finally { setBusy(false); }
   };
   useEffect(() => { void refresh(); setLast(readLastRestoration(localStorage)); }, []);
+  // Accès au coffre ouvert ou fermé sur cette page : la liste est relue sans rechargement.
+  useEffect(() => { const reload = () => { void refresh(); }; window.addEventListener(BACKUP_ACCESS_EVENT, reload); return () => window.removeEventListener(BACKUP_ACCESS_EVENT, reload); }, []);
   // Après une restauration : le bilan mémorisé et la nouvelle sauvegarde de sécurité apparaissent sans rechargement.
   const restored = () => { setLast(readLastRestoration(localStorage)); void refresh(); };
 

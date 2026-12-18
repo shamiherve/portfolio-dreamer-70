@@ -5,8 +5,9 @@ import { refreshMarket } from "@/lib/market.functions";
 import { makeId, type Portfolio } from "@/lib/portfolio";
 import type { Wealth } from "@/lib/wealth";
 import { readRegistry, valuationSourceLabel, visibleAccounts, type FinancialRegistry } from "@/lib/financial-registry";
-import { confirmRefresh, marketItem, prepareRefreshBackup, proposeValuations, refreshableInstruments, type QuoteProposal, type RefreshSkip } from "@/lib/registry-refresh";
-import { downloadJson } from "@/components/portfolio/target-editor";
+import { marketItem, proposeValuations, RefreshBlocked, saveRefreshAfterBackup, refreshableInstruments, type QuoteProposal, type RefreshSkip } from "@/lib/registry-refresh";
+import { BackupUnlockForm } from "@/components/portfolio/backup-unlock-form";
+import { autoBackupEngine } from "@/lib/auto-backup-runtime";
 import { eur } from "@/lib/rebalance";
 
 interface Review { proposals: QuoteProposal[]; failures: RefreshSkip[]; skipped: RefreshSkip[]; unchanged: string[]; at: string }
@@ -17,12 +18,13 @@ export function useRegistryQuotes({ portfolio, wealth, ready, setRegistry }: { p
   const [review, setReview] = useState<Review | null>(null);
   const [message, setMessage] = useState("");
   const [failure, setFailure] = useState("");
-  // Set once the complete backup has been handed to the browser; the write waits for the explicit confirmation.
-  const [saved, setSaved] = useState<{ expected: Record<string, string | null>; filename: string; chosen: readonly QuoteProposal[] } | null>(null);
+  // The write waits for the explicit confirmation and, when the data changed since the last one, for a verified GitHub backup.
+  const [saving, setSaving] = useState(false);
+  const [locked, setLocked] = useState(false);
   const running = useRef(false);
   const request = useCallback(async () => {
     if (!ready || running.current) return;
-    setFailure(""); setMessage(""); setSaved(null);
+    setFailure(""); setMessage(""); setLocked(false);
     let registry: FinancialRegistry;
     try { registry = readRegistry(localStorage); } catch { setFailure("Comptes et instruments illisibles : aucun cours demandé pour les instruments ajoutés dans Gestion."); return; }
     const { items, skipped } = refreshableInstruments(registry, portfolio, wealth);
@@ -35,28 +37,32 @@ export function useRegistryQuotes({ portfolio, wealth, ready, setRegistry }: { p
     } catch (e) { setFailure(`Instruments ajoutés dans Gestion : cours indisponibles (${e instanceof Error ? e.message : "erreur réseau"}). Dernières valeurs conservées.`); }
     finally { running.current = false; setBusy(false); }
   }, [ready, portfolio, wealth, call]);
-  const prepare = useCallback((chosen: readonly QuoteProposal[]) => {
-    if (!chosen.length) return;
-    try { setFailure(""); setSaved({ ...prepareRefreshBackup(localStorage, downloadJson), chosen }); }
-    catch (e) { setSaved(null); setFailure(`Sauvegarde complète impossible : ${e instanceof Error ? e.message : "erreur"}. Aucune valeur modifiée.`); }
-  }, []);
-  const confirm = useCallback(() => {
-    if (!saved) return;
+  const save = useCallback(async (chosen: readonly QuoteProposal[]) => {
+    if (!chosen.length || saving) return;
+    setSaving(true); setFailure("");
     try {
-      // Write boundary: refused if anything changed since the downloaded backup; registry, quantities and same-day valuations are re-read.
-      const next = confirmRefresh(localStorage, saved.chosen, saved.expected, new Date().toISOString());
-      setRegistry(next); window.dispatchEvent(new Event("financial-registry-changed"));
-      setReview(null); setSaved(null); setFailure(""); setMessage(`${saved.chosen.length} valorisation(s) enregistrée(s) après votre confirmation ; quantités, opérations et objectifs inchangés.`);
-    } catch (e) { setSaved(null); setFailure(`${e instanceof Error ? e.message : "Enregistrement refusé."} Aucune valorisation enregistrée ; téléchargez une nouvelle sauvegarde pour recommencer.`); }
-  }, [saved, setRegistry]);
-  const cancel = useCallback(() => { setReview(null); setSaved(null); setMessage("Aucune valorisation enregistrée."); }, []);
-  return { busy, review, message, failure, saved, request, prepare, confirm, cancel };
+      // Write boundary: no valuation is written unless the required encrypted GitHub backup succeeded and was read back;
+      // identical data create no file. Registry, quantities and same-day valuations are then re-read as before.
+      const { registry, created } = await saveRefreshAfterBackup(localStorage, chosen, async () => {
+        const engine = autoBackupEngine();
+        return engine ? engine.backupBeforeWrite() : { status: "occupee" as const };
+      }, () => new Date().toISOString());
+      setRegistry(registry); window.dispatchEvent(new Event("financial-registry-changed"));
+      setReview(null); setLocked(false);
+      setMessage(`${chosen.length} valorisation(s) enregistrée(s) après votre confirmation ; quantités, opérations et objectifs inchangés. ${created ? `Sauvegarde GitHub créée et vérifiée avant l’enregistrement : ${created}.` : "Données déjà protégées par la dernière sauvegarde GitHub : aucun nouveau fichier créé."}`);
+    } catch (e) {
+      setLocked(e instanceof RefreshBlocked && e.locked);
+      setFailure(`${e instanceof Error ? e.message : "Enregistrement refusé."} Aucune valorisation enregistrée.`);
+    } finally { setSaving(false); }
+  }, [saving, setRegistry]);
+  const cancel = useCallback(() => { setReview(null); setLocked(false); setFailure(""); setMessage("Aucune valorisation enregistrée."); }, []);
+  return { busy, review, message, failure, saving, locked, setLocked, request, save, cancel };
 }
 
 const pct = (n: number) => `${n >= 0 ? "+" : ""}${(n * 100).toFixed(2)} %`;
 const stamp = (s: string | undefined) => s ? new Date(s).toLocaleString("fr-FR", { timeZone: "Europe/Paris" }) : "—";
 export function RegistryQuoteReview({ state, wealth }: { state: ReturnType<typeof useRegistryQuotes>; wealth: Wealth }) {
-  const { review, message, failure, saved, prepare, confirm, cancel } = state;
+  const { review, message, failure, saving, locked, setLocked, save, cancel } = state;
   const [off, setOff] = useState<string[]>([]);
   const box = useRef<HTMLElement>(null);
   useEffect(() => { if (review) { setOff(review.proposals.filter(p => p.flagged).map(p => p.instrument.id)); box.current?.scrollIntoView({ block: "nearest" }); } }, [review]);
@@ -71,7 +77,7 @@ export function RegistryQuoteReview({ state, wealth }: { state: ReturnType<typeo
     {failure && <p role="alert" className="text-destructive">{failure}</p>}
     {review.proposals.length > 0 && <div className="overflow-x-auto"><table className="w-full min-w-[860px] text-left text-xs"><thead className="text-muted-foreground"><tr>{["", "Instrument", "Compte", "Cours proposé", "Symbole · place", "Source", "Date du cours", "Taux BCE", "Valeur proposée", "Valeur actuelle", "Variation du cours"].map((h, k) => <th key={k} className="p-1">{h}</th>)}</tr></thead>
       <tbody>{review.proposals.map(p => { const q = p.valuation.quote; const id = p.instrument.id; return <tr key={id} className="border-t border-border">
-        <td className="p-1"><input type="checkbox" aria-label={`Enregistrer la cotation de ${p.instrument.name}`} checked={!off.includes(id)} disabled={saved !== null} onChange={e => setOff(o => e.target.checked ? o.filter(x => x !== id) : [...o, id])} /></td>
+        <td className="p-1"><input type="checkbox" aria-label={`Enregistrer la cotation de ${p.instrument.name}`} checked={!off.includes(id)} disabled={saving} onChange={e => setOff(o => e.target.checked ? o.filter(x => x !== id) : [...o, id])} /></td>
         <td className="p-1 font-medium">{p.instrument.name}<span className="block font-mono font-normal text-muted-foreground">{p.instrument.isin || "Sans ISIN"}</span></td>
         <td className="p-1">{account(p.instrument.accountId)}</td>
         <td className="p-1 tabular-nums">{q ? `${q.price} ${q.currency}` : "—"}</td>
@@ -86,11 +92,10 @@ export function RegistryQuoteReview({ state, wealth }: { state: ReturnType<typeo
     {review.unchanged.length > 0 && <p className="text-muted-foreground">Déjà à jour, aucune nouvelle ligne : {review.unchanged.join(", ")}.</p>}
     {review.failures.map(f => <p key={f.instrument.id} role="alert" className="text-warning">{f.instrument.name} : {f.reason}</p>)}
     {review.skipped.map(f => <p key={f.instrument.id} className="text-muted-foreground">{f.instrument.name} : {f.reason}</p>)}
-    {review.proposals.length > 0 && !saved && <p className="text-xs text-muted-foreground">Une sauvegarde complète est d’abord préparée et téléchargée ; rien n’est enregistré avant votre confirmation. Ensuite, une valorisation datée est ajoutée par instrument et l’historique des valorisations est conservé. Aucune quantité, opération, liquidité ni objectif n’est modifié.</p>}
-    {saved && <p role="status" className="rounded-md border border-border p-2 text-xs">Sauvegarde complète préparée, téléchargement déclenché : <span className="font-mono">{saved.filename}</span>. L’application ne peut pas vérifier que votre navigateur a réellement enregistré ce fichier : vérifiez-le dans vos téléchargements avant de confirmer. Rien n’est encore enregistré ; {saved.chosen.length} valorisation(s) en attente de votre confirmation.</p>}
+    {review.proposals.length > 0 && <p className="text-xs text-muted-foreground">Rien n’est enregistré avant votre confirmation. Si vos données ont changé depuis la dernière sauvegarde GitHub réussie, une sauvegarde chiffrée est d’abord envoyée et vérifiée ; si elles sont identiques, aucun fichier n’est créé. Sans sauvegarde requise réussie, aucune valorisation n’est enregistrée. Ensuite, une valorisation datée est ajoutée par instrument et l’historique des valorisations est conservé. Aucune quantité, opération, liquidité ni objectif n’est modifié.</p>}
+    {locked && <BackupUnlockForm onUnlocked={() => setLocked(false)} />}
     <div className="flex flex-wrap gap-2">
-      {review.proposals.length > 0 && !saved && <Button size="sm" disabled={!chosen.length} onClick={() => prepare(chosen)}>Télécharger la sauvegarde complète avant d’enregistrer {chosen.length} valorisation(s)</Button>}
-      {saved && <Button size="sm" onClick={confirm}>J’ai bien enregistré ma sauvegarde et je confirme l’actualisation</Button>}
+      {review.proposals.length > 0 && <Button size="sm" disabled={!chosen.length || saving} onClick={() => void save(chosen)}>{saving ? "Sauvegarde et enregistrement…" : `Enregistrer ${chosen.length} valorisation(s)`}</Button>}
       <Button size="sm" variant="ghost" onClick={cancel}>{review.proposals.length ? "Annuler" : "Fermer"}</Button></div>
   </section>;
 }

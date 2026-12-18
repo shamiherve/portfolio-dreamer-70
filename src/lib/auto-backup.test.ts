@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { AUTO_BACKUP, AUTO_BACKUP_KEY, AutoBackupEngine, dataFingerprint, openBackupSession, readAutoState, runSessionBackup, unlockWithRepository, UnlockError, type BackupSession } from "./auto-backup";
+import { AUTO_BACKUP, AUTO_BACKUP_KEY, AutoBackupEngine, changePassphrase, dataFingerprint, openBackupSession, readAutoState, runSessionBackup, unlockWithRepository, UnlockError, type BackupSession } from "./auto-backup";
 import { checkBackupReadiness } from "./backup-guard";
 import { parseRestoration, restoreBackup } from "./backup-restoration";
 import { decryptCompleteBackup, encryptCompleteBackup } from "./encrypted-backup";
@@ -425,5 +425,44 @@ describe("application fermée, sauvegarde manuelle et restauration", () => {
     expect(await dataFingerprint(restored.backup.backup)).toBe(await dataFingerprint(source.backup.backup));
     expect(blank.map.get(SIMULATIONS_KEY)).toContain("État à retrouver");
     await expect(prepareRemoteRestoration({ path, passphrase: "une-autre-phrase-fictive", download: t.remote.download, storage: store(false).storage })).rejects.toThrow("Phrase secrète incorrecte");
+  });
+});
+
+describe("changement de phrase secrète", () => {
+  const NEW = "nouvelle-phrase-fictive";
+  const listing = (paths: string[]): RemoteBackupList => ({ ok: true, repository: "fictif", checkedAt: "", treeSha: null, empty: paths.length === 0, total: paths.length, latestComplete: null, truncated: false,
+    files: paths.map(path => ({ name: path.slice(path.lastIndexOf("/") + 1), path, size: 1, blobSha: "x", fileType: "", kind: "chiffree" as const, kindLabel: "", kindBasis: "", origin: null, nameDate: null, commitDate: null, commitModified: false, commitNote: null })) });
+
+  it("l'ancienne phrase est vérifiée, la nouvelle confirmée ; les anciennes archives restent intactes et lisibles avec leur phrase", async () => {
+    const old = "backups/equilibre-v2-2027-01-05-10-00-00.json.enc";
+    const archived = (await encryptCompleteBackup(FULL, PHRASE)).content;
+    const remote = hub({ [old]: archived });
+    const list = async () => listing([...remote.files.keys()]);
+    const call = (patch: Partial<{ current: string; next: string; confirmation: string }>) => changePassphrase({ current: PHRASE, next: NEW, confirmation: NEW, list, download: remote.download, now: START, ...patch });
+    await expect(call({ current: "une-autre-phrase-fictive" })).rejects.toThrow("ne déchiffre pas");
+    await expect(call({ confirmation: "nouvelle-phrase-fictivE" })).rejects.toThrow("ne correspondent pas");
+    await expect(call({ next: "court", confirmation: "court" })).rejects.toThrow("12 caractères");
+    await expect(call({ next: PHRASE, confirmation: PHRASE })).rejects.toThrow("identique");
+    await expect(changePassphrase({ current: PHRASE, next: NEW, confirmation: NEW, list: async () => listing([]), download: remote.download, now: START })).rejects.toThrow("aucune phrase à changer");
+    expect(remote.uploads).toBe(0);
+
+    const { session, reference } = await call({});
+    expect(reference).toBe(old);
+    const s = store();
+    const outcome = await runSessionBackup({ storage: s.storage, session, origin: "manuelle", upload: remote.upload, download: remote.download, now: () => START });
+    expect(outcome.status).toBe("creee");
+    const created = outcome.status === "creee" ? outcome.path : "";
+    // Ancienne archive : octets identiques, toujours lisible avec l'ancienne phrase, jamais avec la nouvelle.
+    expect(remote.files.get(old)).toBe(archived); expect(remote.files.size).toBe(2);
+    expect(await decryptCompleteBackup(archived, PHRASE)).toBe(FULL);
+    await expect(decryptCompleteBackup(archived, NEW)).rejects.toThrow();
+    // Nouvelle archive : lisible avec la nouvelle phrase seulement ; elle devient la référence du déverrouillage.
+    const fresh = remote.files.get(created) as string;
+    expect(parseRestoration(await decryptCompleteBackup(fresh, NEW)).kind).toBe("complete-v2");
+    await expect(decryptCompleteBackup(fresh, PHRASE)).rejects.toThrow();
+    expect((await unlockWithRepository({ passphrase: NEW, list, download: remote.download, now: START })).reference).toBe(created);
+    await expect(unlockWithRepository({ passphrase: PHRASE, list, download: remote.download, now: START })).rejects.toThrow("ne déchiffre pas");
+    // La phrase ne figure dans aucun envoi.
+    expect(remote.payloads.join("")).not.toContain(NEW); expect(remote.payloads.join("")).not.toContain(PHRASE);
   });
 });

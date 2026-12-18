@@ -16,6 +16,7 @@ import { SourceReport } from "./source-report";
 import { ManualOperations } from "./manual-operations";
 import { RemoteBackupList } from "./remote-backup-list";
 import { AutoBackupPanel } from "./auto-backup-panel";
+import { BackupAccess } from "./backup-access";
 import { subscribeLocalData } from "@/lib/local-data-events";
 import { DATA_KEYS } from "@/lib/local-transaction";
 
@@ -68,6 +69,7 @@ export function HistoryWorkbench() {
   return <main className="mx-auto max-w-7xl space-y-8 px-4 py-8 sm:px-6">
     <header className="flex flex-wrap items-start justify-between gap-4"><div><h1 className="text-2xl font-semibold">Historique PEA & CTO</h1><p className="mt-2 text-sm text-muted-foreground">Grand livre indépendant · {ledgerEvents.length} événements enregistrés</p></div><Button variant="outline" size="sm" onClick={reload}><RefreshCw />Relire les données locales</Button></header>
     <FullBackupExport ready={data !== null} />
+    <BackupAccess />
     <AutoBackupPanel />
     <RemoteBackupList />
     <ManualOperations data={data} expected={expected} onSaved={reload} />

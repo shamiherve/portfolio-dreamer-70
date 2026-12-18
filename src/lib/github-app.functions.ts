@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { encryptedBackupEnvelopeSchema } from "./encrypted-backup";
+import { backupAccess, closeBackupAccess, openBackupAccess } from "./backup-access.server";
 import { cleanAutomaticBackups, protectBackup, type CleanupResult } from "./remote-archive";
 import { fetchRemoteBackupList, storeEncryptedBackup, testableBackupName, testableBackupPathSchema, uploadContentProblem, type EncryptedDownloadResult, type EncryptedUploadResult, type RemoteBackupList } from "./remote-backups";
 
@@ -88,6 +89,8 @@ async function providerError(response: Response) {
 /** Test en lecture seule : le jeton d'installation reste exclusivement dans ce gestionnaire serveur. */
 export const testGithubAppConnection = createServerFn({ method: "POST" }).handler(async (): Promise<TestResult> => {
   const testedAt = new Date().toISOString();
+  const access = await backupAccess();
+  if (!access.ok) return { ok: false, step: "configuration", message: access.message, testedAt };
   const appId = process.env["GITHUB_APP_ID"];
   const installationId = process.env["GITHUB_INSTALLATION_ID"];
   const privateKey = process.env["GITHUB_APP_PRIVATE_KEY"];
@@ -191,6 +194,8 @@ export const testGithubAppWrite = createServerFn({ method: "POST" }).handler(asy
     absence: { ok: false, message: "Non vérifiée." },
     testedAt,
   };
+  const access = await backupAccess();
+  if (!access.ok) { result.creation.message = access.message; return result; }
   const appId = process.env["GITHUB_APP_ID"];
   const installationId = process.env["GITHUB_INSTALLATION_ID"];
   const privateKey = process.env["GITHUB_APP_PRIVATE_KEY"];
@@ -294,6 +299,8 @@ export const uploadEncryptedBackup = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) => encryptedUploadInput.parse(input))
   .handler(async ({ data }): Promise<EncryptedUploadResult> => {
     const uploadedAt = new Date().toISOString();
+    const access = await backupAccess();
+    if (!access.ok) return { ok: false, step: "authentification", message: access.message, filename: data.filename, uploadedAt };
     const problem = uploadContentProblem(data.content);
     if (problem) return { ok: false, step: "contenu", message: problem, filename: data.filename, uploadedAt };
 
@@ -330,6 +337,8 @@ export const downloadEncryptedBackupForTest = createServerFn({ method: "POST" })
   .inputValidator((input: unknown) => z.object({ path: testableBackupPathSchema }).strict().parse(input))
   .handler(async ({ data }): Promise<EncryptedDownloadResult> => {
     const downloadedAt = new Date().toISOString();
+    const access = await backupAccess();
+    if (!access.ok) return { ok: false, message: access.message, downloadedAt };
     const appId = process.env["GITHUB_APP_ID"];
     const installationId = process.env["GITHUB_INSTALLATION_ID"];
     const privateKey = process.env["GITHUB_APP_PRIVATE_KEY"];
@@ -362,6 +371,8 @@ export const downloadEncryptedBackupForTest = createServerFn({ method: "POST" })
 /** Liste en lecture seule : noms, tailles et dates uniquement ; aucun contenu de sauvegarde n'est demandé à GitHub. */
 export const listRemoteBackups = createServerFn({ method: "GET" }).handler(async (): Promise<RemoteBackupList> => {
   const checkedAt = new Date().toISOString();
+  const access = await backupAccess();
+  if (!access.ok) return { ok: false, kind: access.reason === "configuration" ? "configuration" : "acces", message: access.message, checkedAt };
   const appId = process.env["GITHUB_APP_ID"];
   const installationId = process.env["GITHUB_INSTALLATION_ID"];
   const privateKey = process.env["GITHUB_APP_PRIVATE_KEY"];
@@ -392,6 +403,8 @@ export const listRemoteBackups = createServerFn({ method: "GET" }).handler(async
 
 /** Jeton d'installation pour les opérations d'archivage ; il ne quitte jamais ce fichier serveur. */
 async function archiveToken(): Promise<{ token: string } | { message: string }> {
+  const access = await backupAccess();
+  if (!access.ok) return { message: access.message };
   const appId = process.env["GITHUB_APP_ID"];
   const installationId = process.env["GITHUB_INSTALLATION_ID"];
   const privateKey = process.env["GITHUB_APP_PRIVATE_KEY"];
@@ -428,3 +441,20 @@ export const protectRemoteBackup = createServerFn({ method: "POST" })
     if ("message" in access) return { ok: false, step: "authentification", message: access.message, filename: data.path, uploadedAt: new Date().toISOString() };
     return protectBackup((url, init) => fetch(url, init), access.token, data.path);
   });
+
+export type BackupAccessState = { configured: boolean; unlocked: boolean; message: string | null };
+const accessState = (access: Awaited<ReturnType<typeof backupAccess>>): BackupAccessState =>
+  access.ok ? { configured: true, unlocked: true, message: null } : { configured: access.reason !== "configuration", unlocked: false, message: access.message };
+
+/** État de l'accès au coffre pour ce navigateur ; ne renvoie ni code ni secret. */
+export const backupAccessState = createServerFn({ method: "GET" }).handler(async (): Promise<BackupAccessState> => accessState(await backupAccess()));
+
+/** Vérifie le code d'accès côté serveur, en temps constant, puis ouvre une session chiffrée dans un cookie illisible par la page. */
+export const unlockBackupAccess = createServerFn({ method: "POST" })
+  .inputValidator((input: unknown) => z.object({ code: z.string().min(1).max(200) }).strict().parse(input))
+  .handler(async ({ data }): Promise<BackupAccessState> => accessState(await openBackupAccess(data.code)));
+
+export const lockBackupAccess = createServerFn({ method: "POST" }).handler(async (): Promise<BackupAccessState> => {
+  await closeBackupAccess();
+  return accessState(await backupAccess());
+});

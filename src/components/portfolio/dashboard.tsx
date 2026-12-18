@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
-import { Plus, Download, Upload, ArrowUpRight, Save, RefreshCw } from "lucide-react";
+import { Plus, Download, ArrowUpRight, Save, RefreshCw } from "lucide-react";
 import { usePortfolio } from "@/lib/use-portfolio";
 import { useQuotes } from "@/lib/use-quotes";
 import { exportBackup, parseBackup, purchaseProposal, SIMULATIONS_KEY, PORTFOLIO_KEY, type Backup, type Position } from "@/lib/portfolio";
@@ -72,7 +72,6 @@ export function Dashboard() {
     <header className="flex flex-wrap items-start justify-between gap-4"><div className="space-y-2"><p className="text-xs uppercase tracking-wide text-muted-foreground">PEA · Approximation MSCI ACWI</p><h1 className="text-2xl font-semibold">Mon portefeuille ETF</h1><p className="text-xs text-muted-foreground">Euronext · Dernières transactions différées en EUR · Heure de Paris</p></div><div className="flex flex-wrap gap-2">
       <Button size="sm" variant="outline" disabled={!hydrated || Boolean(error) || quotes.loading || editing !== null || pending !== null} onClick={() => void quotes.refresh()}><RefreshCw className={quotes.loading ? "animate-spin motion-reduce:animate-none" : ""} />{quotes.loading ? "Actualisation…" : "Actualiser les cours"}</Button>
       <Button size="sm" variant="outline" disabled={!hydrated} onClick={() => run(() => downloadJson(exportBackup(portfolio, JSON.parse(localStorage.getItem(SIMULATIONS_KEY) ?? "[]")), "equilibre-sauvegarde.json"), "Sauvegarde exportée.")}><Download />Exporter la sauvegarde</Button>
-      <Button size="sm" variant="outline" disabled={!hydrated} onClick={() => file.current?.click()}><Upload />Importer une sauvegarde</Button>
       <input ref={file} aria-label="Importer une sauvegarde" type="file" className="hidden" accept=".json,application/json" onChange={async (e) => {
         const f = e.target.files?.[0]; if (!f) return;
         try { setPending(parseBackup(await f.text())); setMessage(""); } catch { setMessage("Import refusé : fichier invalide ou version non reconnue. Vos données restent intactes."); }

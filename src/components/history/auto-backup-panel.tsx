@@ -4,6 +4,8 @@ import { CloudUpload, LockKeyhole, LockKeyholeOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { PassphraseInput } from "@/components/portfolio/passphrase-input";
+import { PassphraseChange } from "@/components/portfolio/backup-unlock-form";
 import { Switch } from "@/components/ui/switch";
 import { useAutoBackupStatus } from "@/components/portfolio/auto-backup-runner";
 import { AUTO_BACKUP, UnlockError, unlockWithRepository, type AutoBackupStatus, type BackupRunOutcome } from "@/lib/auto-backup";
@@ -89,8 +91,8 @@ export function AutoBackupPanel() {
         : <form className="space-y-3 border-l-2 border-info bg-surface-muted p-4" onSubmit={event => { event.preventDefault(); void unlock(); }}>
           <p className="text-sm">Verrouillée. Saisissez votre phrase secrète habituelle : elle est vérifiée en déchiffrant, dans ce navigateur, la sauvegarde la plus récente du dépôt. Elle n’est ni transmise ni enregistrée ; seule la clé qui en découle reste en mémoire, jusqu’au verrouillage, à la fermeture ou au rechargement de l’onglet, et au plus {Math.round(AUTO_BACKUP.sessionMs / 3_600_000)} heures.</p>
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1"><Label htmlFor={phraseId}>Phrase secrète des sauvegardes</Label><Input id={phraseId} type="password" autoComplete="off" minLength={12} required value={passphrase} onChange={event => setPassphrase(event.target.value)} /></div>
-            {needsConfirmation && <div className="space-y-1"><Label htmlFor={confirmId}>Confirmer la phrase secrète</Label><Input id={confirmId} type="password" autoComplete="off" minLength={12} required value={confirmation} onChange={event => setConfirmation(event.target.value)} /></div>}
+            <div className="space-y-1"><Label htmlFor={phraseId}>Phrase secrète des sauvegardes</Label><PassphraseInput id={phraseId} autoComplete="off" minLength={12} required value={passphrase} onChange={event => setPassphrase(event.target.value)} /></div>
+            {needsConfirmation && <div className="space-y-1"><Label htmlFor={confirmId}>Confirmer la phrase secrète</Label><PassphraseInput id={confirmId} autoComplete="off" minLength={12} required value={confirmation} onChange={event => setConfirmation(event.target.value)} /></div>}
           </div>
           <Button type="submit" size="sm" disabled={busy !== "" || !passphrase || (needsConfirmation && !confirmation)}><LockKeyholeOpen />{busy === "unlock" ? "Vérification de la phrase…" : "Déverrouiller"}</Button>
           <p className="text-xs text-muted-foreground">Sans déverrouillage, « Sauvegarder maintenant » reste indisponible ; la création manuelle avec saisie de la phrase, plus haut, fonctionne toujours.</p>
@@ -106,6 +108,8 @@ export function AutoBackupPanel() {
         {manual.status === "inchangee" && "Données identiques à la dernière sauvegarde."}
       </p>}
     </div>
+
+    <PassphraseChange />
 
     <details className="text-sm text-muted-foreground">
       <summary className="cursor-pointer">Règles appliquées et limites</summary>

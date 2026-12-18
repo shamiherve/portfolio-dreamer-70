@@ -4,6 +4,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { PassphraseInput } from "@/components/portfolio/passphrase-input";
 import { downloadEncryptedBackupForTest, uploadEncryptedBackup } from "@/lib/github-app.functions";
 import { CONFIRMATION_WORD, executeRemoteRestoration, prepareRemoteRestoration, type PreparedRestoration, type RestorationOutcome, type RestorationReport } from "@/lib/remote-restoration";
 
@@ -89,7 +90,7 @@ export function RemoteRestoration({ path, label = "Restaurer cette sauvegarde…
         <p>Le fichier chiffré est téléchargé, déchiffré dans ce navigateur, validé puis comparé à vos données actuelles. Rien n’est remplacé à cette étape.</p>
         <p className="text-muted-foreground">La phrase secrète n’est ni transmise ni enregistrée ; elle reste en mémoire le temps de ce parcours.</p>
       </div>
-      <div className="space-y-1"><Label htmlFor={phraseId}>Phrase secrète de cette sauvegarde</Label><Input id={phraseId} type="password" autoComplete="off" minLength={12} required value={passphrase} onChange={event => setPassphrase(event.target.value)} /></div>
+      <div className="space-y-1"><Label htmlFor={phraseId}>Phrase secrète de cette sauvegarde</Label><PassphraseInput id={phraseId} autoComplete="off" minLength={12} required value={passphrase} onChange={event => setPassphrase(event.target.value)} /></div>
       <div className="flex flex-wrap gap-2">
         <Button type="submit" size="sm" disabled={busy !== "" || !passphrase}>{busy === "verification" ? "Téléchargement, déchiffrement et validation…" : "Déchiffrer et vérifier"}</Button>
         <Button type="button" size="sm" variant="outline" disabled={busy !== ""} onClick={close}>Annuler</Button>

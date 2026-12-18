@@ -4,6 +4,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { PassphraseInput } from "@/components/portfolio/passphrase-input";
 import { checkBackupReadiness, createGuardedEncryptedBackup, type BackupReadiness } from "@/lib/backup-guard";
 import { uploadEncryptedBackup } from "@/lib/github-app.functions";
 
@@ -48,8 +49,8 @@ export function EncryptedGithubBackup({ ready }: { ready: boolean }) {
         <p className="text-warning">Conservez précieusement cette phrase secrète : sa perte rendra définitivement la sauvegarde irrécupérable. Elle n’est ni transmise ni enregistrée.</p>
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
-        <div className="space-y-1"><Label htmlFor="backup-passphrase">Phrase secrète</Label><Input id="backup-passphrase" type="password" autoComplete="new-password" minLength={12} required value={passphrase} onChange={event => setPassphrase(event.target.value)} /></div>
-        <div className="space-y-1"><Label htmlFor="backup-passphrase-confirmation">Confirmer la phrase secrète</Label><Input id="backup-passphrase-confirmation" type="password" autoComplete="new-password" minLength={12} required value={confirmation} onChange={event => setConfirmation(event.target.value)} /></div>
+        <div className="space-y-1"><Label htmlFor="backup-passphrase">Phrase secrète</Label><PassphraseInput id="backup-passphrase" autoComplete="new-password" minLength={12} required value={passphrase} onChange={event => setPassphrase(event.target.value)} /></div>
+        <div className="space-y-1"><Label htmlFor="backup-passphrase-confirmation">Confirmer la phrase secrète</Label><PassphraseInput id="backup-passphrase-confirmation" autoComplete="new-password" minLength={12} required value={confirmation} onChange={event => setConfirmation(event.target.value)} /></div>
       </div>
       {readiness?.ok && readiness.state === "sans-position" && <p className="text-sm text-muted-foreground">Données complètes et cohérentes · portefeuille actuellement sans position investie.</p>}
       {readiness && !readiness.ok && <p role="alert" className="text-sm text-destructive">{readiness.message}</p>}

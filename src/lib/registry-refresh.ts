@@ -68,3 +68,29 @@ export function prepareRefreshBackup(storage: Pick<Storage, "getItem">, download
 export function confirmRefresh(storage: LocalStorageAccess, confirmed: readonly QuoteProposal[], expected: Record<string, string | null>, now: string): FinancialRegistry {
   return writeRegistry(storage, r => applyProposals(r, confirmed, now), expected, () => {});
 }
+
+/** Résultat de la sauvegarde GitHub demandée avant l'écriture (voir AutoBackupEngine.backupBeforeWrite). */
+export type RefreshBackupOutcome =
+  | { status: "creee"; path: string } | { status: "inchangee" } | { status: "verrouillee" } | { status: "occupee" }
+  | { status: "bloquee"; message: string } | { status: "erreur"; message: string; created: string | null };
+export class RefreshBlocked extends Error {
+  readonly locked: boolean;
+  constructor(message: string, locked = false) { super(message); this.name = "RefreshBlocked"; this.locked = locked; }
+}
+/**
+ * Enregistrement des valorisations confirmées, précédé de la sauvegarde GitHub chiffrée quand les données à protéger
+ * ont changé depuis la dernière sauvegarde réussie. Sans sauvegarde requise réussie, rien n'est écrit. L'écriture
+ * elle-même reste confirmRefresh : mêmes contrôles, même copie de sécurité interne, même historique.
+ */
+export async function saveRefreshAfterBackup(storage: LocalStorageAccess, confirmed: readonly QuoteProposal[], backup: () => Promise<RefreshBackupOutcome>, now: () => string): Promise<{ registry: FinancialRegistry; created: string | null }> {
+  const expected = snapshot(storage);
+  let outcome: RefreshBackupOutcome;
+  try { outcome = await backup(); }
+  catch (cause) { throw new RefreshBlocked(`Sauvegarde GitHub impossible (${cause instanceof Error ? cause.message : "erreur réseau"}).`); }
+  if (outcome.status === "verrouillee") throw new RefreshBlocked("Vos données ont changé depuis la dernière sauvegarde GitHub réussie et la sauvegarde est verrouillée : déverrouillez-la, puis enregistrez de nouveau.", true);
+  if (outcome.status === "occupee") throw new RefreshBlocked("Une sauvegarde GitHub est déjà en cours : recommencez dans un instant.");
+  if (outcome.status === "bloquee") throw new RefreshBlocked(`Sauvegarde GitHub refusée par le contrôle des données : ${outcome.message}`);
+  if (outcome.status === "erreur") throw new RefreshBlocked(`La sauvegarde GitHub préalable a échoué : ${outcome.message}${outcome.created ? ` Fichier présent dans le dépôt : ${outcome.created}.` : ""}`);
+  // Refusé si quoi que ce soit a changé pendant la sauvegarde : les données écrites sont celles qui viennent d'être protégées.
+  return { registry: confirmRefresh(storage, confirmed, expected, now()), created: outcome.status === "creee" ? outcome.path : null };
+}

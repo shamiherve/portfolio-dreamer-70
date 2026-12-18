@@ -4,6 +4,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { PassphraseInput } from "@/components/portfolio/passphrase-input";
 import { downloadEncryptedBackupForTest } from "@/lib/github-app.functions";
 import { runRemoteRestorationTest, type RemoteRestorationResult } from "@/lib/remote-restoration-test";
 
@@ -42,7 +43,7 @@ export function EncryptedRestorationCheck({ ready, path = DEFAULT_PATH, label = 
         <p>Le fichier chiffré sera téléchargé, puis déchiffré uniquement dans ce navigateur. La restauration utilise une mémoire temporaire isolée.</p>
         <p className="text-warning">Aucune donnée réelle ne sera remplacée. La phrase secrète n’est ni transmise ni enregistrée.</p>
       </div>
-      <div className="space-y-1"><Label htmlFor={fieldId}>Phrase secrète de cette sauvegarde</Label><Input id={fieldId} type="password" autoComplete="off" minLength={12} required value={passphrase} onChange={event => setPassphrase(event.target.value)} /></div>
+      <div className="space-y-1"><Label htmlFor={fieldId}>Phrase secrète de cette sauvegarde</Label><PassphraseInput id={fieldId} autoComplete="off" minLength={12} required value={passphrase} onChange={event => setPassphrase(event.target.value)} /></div>
       <Button type="submit" size="sm" disabled={busy || !passphrase}>{busy ? "Téléchargement, déchiffrement et test…" : "Lancer le test isolé"}</Button>
     </form>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
