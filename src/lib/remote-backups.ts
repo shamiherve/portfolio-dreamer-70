@@ -66,6 +66,22 @@ export function nameDate(name: string): string | null {
   return valid ? date.toISOString() : null;
 }
 
+/**
+ * Seuls chemins admis au test de restauration isolé : dossier backups/ du dépôt privé, sans sous-dossier,
+ * et nom strictement au format daté produit par l'application (date réelle). Renvoie le nom, sinon null.
+ * Être admissible ne dit rien de la validité du contenu : seul le test l'établit.
+ */
+export function testableBackupName(path: string): string | null {
+  if (!path.startsWith("backups/")) return null;
+  const name = path.slice("backups/".length);
+  return nameDate(name) ? name : null;
+}
+export const testableBackupPathSchema = z.string().max(80).refine(path => testableBackupName(path) !== null, "Chemin de sauvegarde non admissible.");
+
+export type EncryptedDownloadResult =
+  | { ok: true; path: string; filename: string; content: string; size: number; sha256: string; downloadedAt: string }
+  | { ok: false; message: string; downloadedAt: string };
+
 export function fileType(name: string): string {
   const lower = name.toLowerCase();
   if (lower.endsWith(".json.enc")) return "JSON chiffré (.json.enc)";

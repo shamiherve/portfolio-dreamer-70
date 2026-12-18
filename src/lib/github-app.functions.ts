@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { encryptedBackupEnvelopeSchema } from "./encrypted-backup";
-import { fetchRemoteBackupList, type RemoteBackupList } from "./remote-backups";
+import { fetchRemoteBackupList, testableBackupPathSchema, type EncryptedDownloadResult, type RemoteBackupList } from "./remote-backups";
 
 const REPOSITORY = "shamiherve/equilibre-data";
 const API_VERSION = "2026-03-10";
@@ -373,14 +373,12 @@ export const uploadEncryptedBackup = createServerFn({ method: "POST" })
     }
   });
 
-const RESTORATION_TEST_FILENAME = "equilibre-v2-2026-12-14-15-35-27.json.enc";
-type EncryptedDownloadResult =
-  | { ok: true; filename: string; content: string; size: number; sha256: string; downloadedAt: string }
-  | { ok: false; message: string; downloadedAt: string };
-
-/** Lecture exclusive du fichier de test demandé ; seul le contenu chiffré est renvoyé. */
+/**
+ * Lecture seule d'un fichier du dépôt privé pour le test isolé : uniquement backups/ et un nom
+ * strictement au format daté de l'application ; seul le contenu chiffré est renvoyé.
+ */
 export const downloadEncryptedBackupForTest = createServerFn({ method: "POST" })
-  .inputValidator((input: unknown) => z.object({ filename: z.literal(RESTORATION_TEST_FILENAME) }).strict().parse(input))
+  .inputValidator((input: unknown) => z.object({ path: testableBackupPathSchema }).strict().parse(input))
   .handler(async ({ data }): Promise<EncryptedDownloadResult> => {
     const downloadedAt = new Date().toISOString();
     const appId = process.env["GITHUB_APP_ID"];
@@ -397,15 +395,16 @@ export const downloadEncryptedBackupForTest = createServerFn({ method: "POST" })
       });
       if (!tokenResponse.ok) return { ok: false, message: await providerError(tokenResponse), downloadedAt };
       const token = z.object({ token: z.string().min(1) }).parse(await tokenResponse.json()).token;
-      const response = await fetch(`https://api.github.com/repos/${REPOSITORY}/contents/backups/${data.filename}`, {
+      const response = await fetch(`https://api.github.com/repos/${REPOSITORY}/contents/${data.path}`, {
         headers: writeHeaders(token, "application/vnd.github.raw+json"),
         signal: AbortSignal.timeout(20000),
       });
+      if (response.status === 404) return { ok: false, message: `Fichier absent du dépôt privé : ${data.path} (GitHub 404)`, downloadedAt };
       if (!response.ok) return { ok: false, message: await providerError(response), downloadedAt };
       const content = await response.text();
       encryptedBackupEnvelopeSchema.parse(JSON.parse(content));
       if (!content.length) return { ok: false, message: "Le fichier chiffré téléchargé est vide.", downloadedAt };
-      return { ok: true, filename: data.filename, content, size: new TextEncoder().encode(content).length, sha256: await sha256Hex(content), downloadedAt };
+      return { ok: true, path: data.path, filename: data.path.slice("backups/".length), content, size: new TextEncoder().encode(content).length, sha256: await sha256Hex(content), downloadedAt };
     } catch (error) {
       return { ok: false, message: error instanceof Error ? `Téléchargement ou validation du fichier chiffré impossible : ${error.message}` : "Téléchargement du fichier chiffré impossible.", downloadedAt };
     }

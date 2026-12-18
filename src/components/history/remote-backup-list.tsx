@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import { FileQuestion, FlaskConical, LockKeyhole, RefreshCw, ShieldCheck } from "lucide-react";
 import { useServerFn } from "@tanstack/react-start";
 import { Button } from "@/components/ui/button";
+import { EncryptedRestorationCheck } from "@/components/portfolio/encrypted-restoration-check";
 import { listRemoteBackups } from "@/lib/github-app.functions";
-import type { RemoteBackupFile, RemoteBackupList as RemoteList } from "@/lib/remote-backups";
+import { testableBackupName, type RemoteBackupFile, type RemoteBackupList as RemoteList } from "@/lib/remote-backups";
 
 const utc = (iso: string) => `${new Date(iso).toLocaleString("fr-FR", { timeZone: "UTC", dateStyle: "short", timeStyle: "medium" })} UTC`;
 // dateStyle/timeStyle ne se combinent pas avec timeZoneName : champs explicites.
@@ -24,7 +25,7 @@ function DateLine({ label, iso, note }: { label: string; iso: string | null; not
   </div>;
 }
 
-/** Consultation seule : aucun bouton de restauration, de suppression ou de déplacement. */
+/** Consultation et test isolé à la demande : aucun bouton de restauration réelle, de suppression ou de déplacement. */
 export function RemoteBackupList() {
   const list = useServerFn(listRemoteBackups);
   const [result, setResult] = useState<RemoteList | null>(null);
@@ -44,7 +45,7 @@ export function RemoteBackupList() {
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="min-w-0">
         <h2 className="text-base font-semibold">Sauvegardes distantes · GitHub</h2>
-        <p className="text-sm text-muted-foreground">Dépôt privé <span className="font-medium break-all">shamiherve/equilibre-data</span> · consultation seule, aucun contenu téléchargé ni déchiffré.</p>
+        <p className="text-sm text-muted-foreground">Dépôt privé <span className="font-medium break-all">shamiherve/equilibre-data</span> · consultation seule ; un contenu n’est téléchargé et déchiffré que pour un test isolé que vous lancez.</p>
       </div>
       <Button size="sm" variant="outline" disabled={busy} onClick={() => void refresh()}><RefreshCw className={busy ? "animate-spin motion-reduce:animate-none" : ""} />{busy ? "Lecture…" : "Actualiser la liste"}</Button>
     </div>
@@ -77,10 +78,13 @@ export function RemoteBackupList() {
               <div><dt className="text-xs text-muted-foreground">Taille</dt><dd className="text-sm tabular-nums">{size(file.size)}</dd></div>
               <div className="min-w-0"><dt className="text-xs text-muted-foreground">Type · chemin</dt><dd className="text-sm">{file.fileType}<span className="block font-mono text-xs break-all text-muted-foreground">{file.path}</span></dd></div>
             </dl>
+            {testableBackupName(file.path)
+              ? <EncryptedRestorationCheck ready path={file.path} label="Tester cette sauvegarde" />
+              : <p className="border-t border-border pt-3 text-xs text-muted-foreground">Test indisponible : seuls les fichiers de backups/ au nom daté de l’application peuvent être testés.</p>}
           </li>;
         })}
       </ul>
-      <p className="text-xs text-muted-foreground">Git ne conserve pas de date propre à un fichier : la date du commit est l’heure d’enregistrement chez GitHub, la date du nom est l’heure de l’ordinateur qui a créé la sauvegarde. Classement par date du commit, à défaut par date du nom.</p>
+      <p className="text-xs text-muted-foreground">Git ne conserve pas de date propre à un fichier : la date du commit est l’heure d’enregistrement chez GitHub, la date du nom est l’heure de l’ordinateur qui a créé la sauvegarde. Classement par date du commit, à défaut par date du nom. Figurer dans cette liste ne prouve pas qu’un fichier est valide : seul le test isolé l’établit, sans jamais remplacer vos données.</p>
     </>}
   </section>;
 }
