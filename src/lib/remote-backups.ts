@@ -53,6 +53,9 @@ const KNOWN_FILES: ReadonlyArray<{ path: string; blobSha: string; size: number; 
   { path: "backups/equilibre-v2-2026-12-14-15-29-28.json.enc", blobSha: "df91f06c0c7870711061c7837630ebe8a2a3556b", size: 5040, kind: "essai" },
 ];
 
+/** Vrai si ce contenu (identité Git) est un fichier d'essai établi : il ne doit jamais pouvoir être restauré. */
+export const knownTestContent = (blobSha: string) => KNOWN_FILES.some(k => k.kind === "essai" && k.blobSha === blobSha);
+
 const BACKUP_NAME = /^equilibre-v2-(\d{4})-(\d{2})-(\d{2})-(\d{2})-(\d{2})-(\d{2})\.json\.enc$/;
 
 /** Date UTC portée par le nom, ou null si le nom ne suit pas le format ou désigne une date impossible. */
