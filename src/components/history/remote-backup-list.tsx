@@ -81,7 +81,7 @@ export function RemoteBackupList() {
   const protectedPaths = useMemo(() => lastVerified && testableBackupName(lastVerified) ? [lastVerified] : [], [lastVerified]);
   const files = result?.ok ? result.files : [];
   const paths = useMemo(() => new Set(files.map(file => file.path)), [files]);
-  const counts = useMemo(() => Object.fromEntries(BACKUP_ORIGINS.map(origin => [origin, files.filter(file => file.origin === origin && file.kind !== "essai").length])) as Record<BackupOrigin, number>, [files]);
+  const counts = useMemo(() => Object.fromEntries(BACKUP_ORIGINS.map(origin => [origin, files.filter(file => file.origin === origin).length])) as Record<BackupOrigin, number>, [files]);
   const groups = useMemo(() => byMonth(files), [files]);
 
   const latest = result?.ok ? result.latestComplete : null;

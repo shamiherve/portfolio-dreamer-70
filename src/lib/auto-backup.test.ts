@@ -53,11 +53,11 @@ function store(filled = true) {
 function hub(initial: Record<string, string> = {}) {
   const files = new Map(Object.entries(initial));
   const o = { files, network: true, refuse: "", corruptRead: false, wrongSha: false, hideOnRead: false, uploads: 0, payloads: [] as string[] };
-  const upload = async ({ data }: { data: { filename: string; content: string; origin: "manuelle" | "automatique" | "securite" } }) => {
+  const upload = async ({ data }: { data: { filename: string; content: string; origin?: "manuelle" | "automatique" | "securite" } }) => {
     o.uploads += 1; o.payloads.push(JSON.stringify(data));
     if (!o.network) throw new Error("Failed to fetch");
     if (o.refuse) return { ok: false as const, message: o.refuse };
-    const path = backupPath(data.origin, data.filename);
+    const path = backupPath(data.origin ?? "manuelle", data.filename);
     if (files.has(path)) return { ok: false as const, message: "Un fichier porte déjà ce nom dans le dépôt privé ; aucune sauvegarde n’est jamais remplacée." };
     files.set(path, data.content);
     return { ok: true as const, path, size: data.content.length, sha256: o.wrongSha ? "0".repeat(64) : await sha(data.content) };

@@ -22,7 +22,7 @@ function github(initial: Record<string, string>, options: { failDelete?: string;
       return json(200, {});
     }
     if (init.method === "PUT") {
-      if (files.has(path)) return json(422, { message: "Invalid request. \\"sha\\" wasn't supplied." });
+      if (files.has(path)) return json(422, { message: "Invalid request: sha was not supplied." });
       files.set(path, Buffer.from((JSON.parse(init.body ?? "{}") as { content: string }).content, "base64").toString("utf8"));
       return json(201, {});
     }

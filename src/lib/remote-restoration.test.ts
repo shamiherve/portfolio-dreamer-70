@@ -429,7 +429,7 @@ describe("restauration sécurisée d'une sauvegarde chiffrée du dépôt privé"
     if (!outcome.ok || !outcome.report.safety) throw new Error("restauration avec sauvegarde de sécurité attendue");
     expect(hub.calls.map(c => c.method)).toEqual(["PUT", "GET"]);
     expect(hub.calls.every(c => c.url === `${ROOT}${outcome.report.safety?.path}`)).toBe(true);
-    expect(outcome.report.safety.path).toMatch(/^backups\/equilibre-v2-\d{4}(-\d{2}){5}\.json\.enc$/);
+    expect(outcome.report.safety.path).toMatch(/^backups\/securite\/equilibre-v2-\d{4}(-\d{2}){5}\.json\.enc$/);
     const put = JSON.parse(hub.calls[0]?.body ?? "{}") as Record<string, unknown>;
     // Aucun sha transmis : GitHub ne peut que créer, jamais remplacer. Seule l'enveloppe chiffrée part.
     expect(Object.keys(put).sort()).toEqual(["content", "message"]);
