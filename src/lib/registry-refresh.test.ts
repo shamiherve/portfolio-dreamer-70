@@ -154,13 +154,21 @@ describe("une seule valorisation automatique par instrument et par jour", () => 
     expect(r3.valuations.map(v => [v.date, v.quote?.price])).toEqual([["2026-12-17", 171.79], ["2026-12-18", 175]]);
     expect(r3.valuations[0]).toEqual(r1.valuations[0]);
   });
-  it("valorisation manuelle le même jour : intacte après plusieurs actualisations automatiques", () => {
+  it("valorisation manuelle le même jour : aucun cours proposé ni enregistré, la saisie reste la valeur du jour", () => {
     const m = manual(base, "2026-12-17", 25, "2026-12-17T09:00:00.000Z", "manuelle-1");
     let r = appendValuation(registry(base), m, at1);
-    for (const [price, at] of [[171.79, at1], [172.5, at2], [173.1, at3]] as const) r = refresh(r, [base], [quote(base, price, at)], at);
-    expect(r.valuations.find(v => v.id === "manuelle-1")).toEqual(m);
-    expect(r.valuations.filter(v => v.origin === "quote")).toHaveLength(1);
-    expect(r.valuations.find(v => v.origin === "quote")).toMatchObject({ supersedes: "manuelle-1", quote: { price: 173.1 } });
+    for (const [price, at] of [[171.79, at1], [172.5, at2], [173.1, at3]] as const) {
+      const out = proposeValuations(r, [base], [quote(base, price, at)], fx, at, id);
+      expect(out.proposals).toEqual([]); expect(out.failures).toEqual([]); expect(out.manual[0]?.reason).toMatch(/valorisation manuelle déjà saisie/);
+      r = refresh(r, [base], [quote(base, price, at)], at);
+    }
+    expect(r.valuations).toEqual([m]); expect(effectiveValuations(r)).toEqual([m]);
+    // Frontière d'écriture : une proposition préparée avant la saisie manuelle est refusée.
+    const stale = proposeValuations(registry(base), [base], [quote(base, 171.79, at1)], fx, at1, id).proposals;
+    expect(() => applyProposals(r, stale, at1)).toThrow(/valorisation manuelle existe déjà/);
+    // Le lendemain, le cours est de nouveau proposé et la saisie de la veille reste intacte.
+    const r2 = refresh(r, [base], [quote(base, 174, next1)], next1);
+    expect(r2.valuations[0]).toEqual(m); expect(r2.valuations[1]).toMatchObject({ date: "2026-12-18", origin: "quote", supersedes: null });
   });
   it("support non coté : jamais proposé, historique inchangé", () => {
     let r = appendValuation(registry(base, euro), manual(euro, "2026-12-16", 1000, "2026-12-16T09:00:00.000Z", "e1"), at1);

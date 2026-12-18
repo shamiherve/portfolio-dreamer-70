@@ -63,3 +63,4 @@
 - [ ] Sauvegarde automatique : activation et premier déverrouillage réels par l'utilisateur dans l'aperçu (phrase secrète requise).
 - [x] Finalisation sauvegardes GitHub : accès serveur protégé par code + session, changement de phrase secrète, valorisations Gestion précédées d'une sauvegarde GitHub seulement si les données ont changé (plus de JSON imposé), œil sur les phrases secrètes, bouton d'import retiré de la page ETF ; 645 essais.
 - [ ] Code d'accès du coffre (secret BACKUP_ACCESS_CODE) à définir par l'utilisateur : sans lui, toutes les actions GitHub restent bloquées.
+- [x] Valorisations automatiques des instruments ajoutés dans Gestion : une seule par instrument et par jour ; aucun cours proposé le jour d'une saisie manuelle ; aucune donnée existante nettoyée.

@@ -28,20 +28,22 @@ export const marketItem = (i: FinancialInstrument): IdentityInput => ({ id: i.id
 export interface QuoteProposal { instrument: FinancialInstrument; valuation: Valuation; previous: Valuation | null; variation: number | null; flagged: boolean }
 /** One proposal per instrument with a validated quote; an identical quote already recorded for that day is not proposed again. */
 export function proposeValuations(r: FinancialRegistry, items: readonly FinancialInstrument[], results: readonly MarketResult[], fx: FxSnapshot | null, at: string, makeId: () => string) {
-  const proposals: QuoteProposal[] = []; const failures: RefreshSkip[] = []; const unchanged: FinancialInstrument[] = [];
+  const proposals: QuoteProposal[] = []; const failures: RefreshSkip[] = []; const unchanged: FinancialInstrument[] = []; const manual: RefreshSkip[] = [];
   for (const instrument of items) {
     const result = results.find(x => x.id === instrument.id);
     if (!result) { failures.push({ instrument, reason: "Aucun cours reçu ; dernière valeur conservée." }); continue; }
     try {
       const valuation = valuationFromQuote(instrument, result, fx, at, makeId());
       const previous = latestValuation(r, instrument.id, valuation.date);
+      // A manual entry of the day stays the value of the day: no quote is proposed over it.
+      if (previous?.date === valuation.date && previous.origin !== "quote") { manual.push({ instrument, reason: `valorisation manuelle déjà saisie au ${valuation.date} ; elle reste la valeur du jour, aucun cours proposé.` }); continue; }
       if (previous?.date === valuation.date && previous.origin === "quote" && previous.value === valuation.value && previous.quote?.price === valuation.quote?.price && previous.quote?.fxRate === valuation.quote?.fxRate) { unchanged.push(instrument); continue; }
       const before = previous?.origin === "quote" && previous.quote && previous.quote.currency === valuation.quote?.currency ? previous.quote.price : null;
       const variation = before && valuation.quote ? valuation.quote.price / before - 1 : null;
       proposals.push({ instrument, valuation, previous, variation, flagged: variation !== null && Math.abs(variation) > MAX_VARIATION });
     } catch (e) { failures.push({ instrument, reason: e instanceof Error ? e.message : "Cours indisponible ; dernière valeur conservée." }); }
   }
-  return { proposals, failures, unchanged };
+  return { proposals, failures, unchanged, manual };
 }
 /** Write boundary: rechecked against the registry as it is now; one automatic valuation per instrument and day (recordQuoteValuation). */
 export function applyProposals(r: FinancialRegistry, confirmed: readonly QuoteProposal[], now: string): FinancialRegistry {

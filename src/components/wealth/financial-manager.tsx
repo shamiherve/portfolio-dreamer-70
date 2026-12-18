@@ -72,6 +72,7 @@ export function FinancialManager({ focusInstrument }: { focusInstrument?: string
       const q = result.results.find(x => x.id === i.id);
       if (!q) throw new Error("Aucun cours reçu ; valorisation manuelle disponible.");
       const v = valuationFromQuote(i, q, result.fx, result.at, makeId());
+      recordQuoteValuation(registry, v, new Date().toISOString()); // refused here, before any confirmation, when a manual entry holds the day
       setExpected(before);
       setPending({ label: `Enregistrer ${eur(v.value)} au ${v.date} pour ${i.name} (${v.quote?.symbol}, ${v.quote?.exchange}) ?`, update: r => recordQuoteValuation(r, v, new Date().toISOString()) });
     } catch (e) { setFailure(e instanceof Error ? e.message : "Cours indisponible ; dernier montant conservé."); }

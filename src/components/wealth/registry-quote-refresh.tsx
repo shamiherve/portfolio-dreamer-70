@@ -32,8 +32,8 @@ export function useRegistryQuotes({ portfolio, wealth, ready, setRegistry }: { p
     running.current = true; setBusy(true);
     try {
       const out = await call({ data: { items: items.map(marketItem) } });
-      const { proposals, failures, unchanged } = proposeValuations(readRegistry(localStorage), items, out.results, out.fx, out.at, makeId);
-      setReview({ proposals, failures, skipped, unchanged: unchanged.map(i => i.name), at: out.at });
+      const { proposals, failures, unchanged, manual } = proposeValuations(readRegistry(localStorage), items, out.results, out.fx, out.at, makeId);
+      setReview({ proposals, failures, skipped: [...skipped, ...manual], unchanged: unchanged.map(i => i.name), at: out.at });
     } catch (e) { setFailure(`Instruments ajoutés dans Gestion : cours indisponibles (${e instanceof Error ? e.message : "erreur réseau"}). Dernières valeurs conservées.`); }
     finally { running.current = false; setBusy(false); }
   }, [ready, portfolio, wealth, call]);
@@ -92,7 +92,7 @@ export function RegistryQuoteReview({ state, wealth }: { state: ReturnType<typeo
     {review.unchanged.length > 0 && <p className="text-muted-foreground">Déjà à jour, aucune nouvelle ligne : {review.unchanged.join(", ")}.</p>}
     {review.failures.map(f => <p key={f.instrument.id} role="alert" className="text-warning">{f.instrument.name} : {f.reason}</p>)}
     {review.skipped.map(f => <p key={f.instrument.id} className="text-muted-foreground">{f.instrument.name} : {f.reason}</p>)}
-    {review.proposals.length > 0 && <p className="text-xs text-muted-foreground">Rien n’est enregistré avant votre confirmation. Si vos données ont changé depuis la dernière sauvegarde GitHub réussie, une sauvegarde chiffrée est d’abord envoyée et vérifiée ; si elles sont identiques, aucun fichier n’est créé. Sans sauvegarde requise réussie, aucune valorisation n’est enregistrée. Ensuite, une seule valorisation automatique est gardée par instrument et par jour : celle du même jour est remplacée par la plus récente ; les jours précédents et les saisies manuelles sont conservés. Aucune quantité, opération, liquidité ni objectif n’est modifié.</p>}
+    {review.proposals.length > 0 && <p className="text-xs text-muted-foreground">Rien n’est enregistré avant votre confirmation. Si vos données ont changé depuis la dernière sauvegarde GitHub réussie, une sauvegarde chiffrée est d’abord envoyée et vérifiée ; si elles sont identiques, aucun fichier n’est créé. Sans sauvegarde requise réussie, aucune valorisation n’est enregistrée. Ensuite, une seule valorisation automatique est gardée par instrument et par jour : celle du même jour est remplacée par la plus récente ; les jours précédents et les saisies manuelles sont conservés, et aucun cours n’est proposé le jour d’une saisie manuelle. Aucune quantité, opération, liquidité ni objectif n’est modifié.</p>}
     {locked && <BackupUnlockForm onUnlocked={() => setLocked(false)} />}
     <div className="flex flex-wrap gap-2">
       {review.proposals.length > 0 && <Button size="sm" disabled={!chosen.length || saving} onClick={() => void save(chosen)}>{saving ? "Sauvegarde et enregistrement…" : `Enregistrer ${chosen.length} valorisation(s)`}</Button>}

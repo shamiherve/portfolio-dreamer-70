@@ -231,14 +231,14 @@ export function appendValuation(r: FinancialRegistry, v: Valuation, now: string)
 }
 /**
  * Automatic quote valuation: at most one per instrument and day. A new one replaces only the automatic valuation of
- * that same day (it inherits what that one corrected); a manual entry of the day is corrected and kept, never removed,
+ * that same day (it inherits what that one corrected); a manual entry of the day stays the value of the day (refused),
  * and other days are never touched. Lines recorded before this rule are left as they are.
  */
 export function recordQuoteValuation(r: FinancialRegistry, v: Valuation, now: string) {
   if (v.origin !== "quote") throw new Error("Seule une valorisation automatique issue d’un cours peut remplacer celle du jour.");
   const old = latestValuation(r, v.instrumentId, v.date);
   if (old?.date !== v.date) return appendValuation(r, { ...v, supersedes: null }, now);
-  if (old.origin !== "quote") return appendValuation(r, { ...v, supersedes: old.id }, now);
+  if (old.origin !== "quote") throw new Error("Une valorisation manuelle existe déjà à cette date : elle reste la valeur du jour, aucun cours n’est enregistré.");
   return appendValuation({ ...r, valuations: r.valuations.filter(x => x.id !== old.id) }, { ...v, supersedes: old.supersedes }, now);
 }
 /** Write-boundary check: a valuation may disappear only as the automatic one of a day replaced by a newer automatic one of that day. */
