@@ -50,9 +50,9 @@ function github(initial: Record<string, string>, options: { uploadFails?: string
     if (content === undefined) return { ok: false, message: `Fichier absent du dépôt privé : ${data.path} (GitHub 404)`, downloadedAt: at };
     return { ok: true, path: data.path, filename: data.path.slice("backups/".length), content, size: content.length, sha256: await sha256(content), downloadedAt: at };
   });
-  const upload = vi.fn(async ({ data }: { data: { filename: string; content: string } }) => {
+  const upload = vi.fn(async ({ data }: { data: { filename: string; content: string; origin?: string } }) => {
     if (options.uploadFails) return { ok: false as const, message: options.uploadFails };
-    const path = `backups/${data.filename}`;
+    const path = `backups/${data.origin === "securite" ? "securite/" : ""}${data.filename}`;
     if (files.has(path)) return { ok: false as const, message: "GitHub 422 : fichier déjà présent" };
     if (!options.hideUploaded) files.set(path, options.corruptStored ? data.content.replace(/"ciphertext":"../, '"ciphertext":"zz') : data.content);
     return { ok: true as const, path, size: data.content.length, sha256: await sha256(data.content) };

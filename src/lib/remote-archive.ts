@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { planRetention } from "./backup-retention";
-import { API_ROOT, backupLocation, backupPath, githubHeaders, providerError, sha256Hex, storeEncryptedBackup, uploadContentProblem, type EncryptedUploadResult, type WriteFetch } from "./remote-backups";
+import { API_ROOT, backupLocation, backupPath, githubHeaders, providerError, sha256Hex, storeEncryptedBackup, uploadContentProblem, type EncryptedUploadResult } from "./remote-backups";
+
+/** Accès au dépôt pour l'archivage : seul endroit où une suppression peut être demandée à GitHub. */
+export type ArchiveFetch = (url: string, init: { method: "GET" | "PUT" | "DELETE"; headers: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<Response>;
 
 /**
  * Gestion des archives du dépôt privé : nettoyage confirmé des sauvegardes automatiques hors politique et copie
@@ -11,7 +14,7 @@ import { API_ROOT, backupLocation, backupPath, githubHeaders, providerError, sha
 const treeSchema = z.object({ truncated: z.boolean().optional(), tree: z.array(z.object({ path: z.string().min(1), type: z.string(), sha: z.string() })) });
 export type RepositoryTree = { ok: true; files: { path: string; sha: string }[] } | { ok: false; message: string };
 
-export async function readRepositoryTree(fetchImpl: WriteFetch, token: string): Promise<RepositoryTree> {
+export async function readRepositoryTree(fetchImpl: ArchiveFetch, token: string): Promise<RepositoryTree> {
   try {
     const response = await fetchImpl(`${API_ROOT}/git/trees/HEAD?recursive=1`, { method: "GET", headers: githubHeaders(token), signal: AbortSignal.timeout(15000) });
     if (response.status === 409) return { ok: true, files: [] };
@@ -29,7 +32,7 @@ export type CleanupResult =
   | { ok: false; message: string; cleanedAt: string };
 
 /** Supprime exactement les fichiers demandés, à condition que la politique recalculée ici les déclare tous hors conservation. */
-export async function cleanAutomaticBackups(fetchImpl: WriteFetch, token: string, request: { paths: string[]; protectedPaths: string[] }, now: () => Date = () => new Date()): Promise<CleanupResult> {
+export async function cleanAutomaticBackups(fetchImpl: ArchiveFetch, token: string, request: { paths: string[]; protectedPaths: string[] }, now: () => Date = () => new Date()): Promise<CleanupResult> {
   const cleanedAt = now().toISOString();
   if (!request.paths.length) return { ok: false, message: "Aucun fichier à supprimer.", cleanedAt };
   const tree = await readRepositoryTree(fetchImpl, token);
@@ -63,7 +66,7 @@ export async function cleanAutomaticBackups(fetchImpl: WriteFetch, token: string
  * Copie protégée : le contenu chiffré est relu tel quel dans le dépôt puis créé sous backups/protegees/, sans
  * remplacement, avec relecture et contrôle SHA-256. Rien n'est déchiffré et l'original n'est ni modifié ni supprimé.
  */
-export async function protectBackup(fetchImpl: WriteFetch, token: string, path: string, now: () => Date = () => new Date()): Promise<EncryptedUploadResult> {
+export async function protectBackup(fetchImpl: ArchiveFetch, token: string, path: string, now: () => Date = () => new Date()): Promise<EncryptedUploadResult> {
   const uploadedAt = now().toISOString();
   const located = backupLocation(path);
   const fail = (step: Extract<EncryptedUploadResult, { ok: false }>["step"], message: string): EncryptedUploadResult => ({ ok: false, step, message, filename: located?.name ?? path, uploadedAt });

@@ -1,10 +1,13 @@
-import { useEffect, useState } from "react";
-import { FileQuestion, FlaskConical, LockKeyhole, RefreshCw, ShieldCheck } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { FileQuestion, FlaskConical, LockKeyhole, RefreshCw, ShieldCheck, ShieldPlus } from "lucide-react";
 import { useServerFn } from "@tanstack/react-start";
 import { Button } from "@/components/ui/button";
 import { EncryptedRestorationCheck } from "@/components/portfolio/encrypted-restoration-check";
-import { listRemoteBackups } from "@/lib/github-app.functions";
-import { testableBackupName, type RemoteBackupFile, type RemoteBackupList as RemoteList } from "@/lib/remote-backups";
+import { listRemoteBackups, protectRemoteBackup } from "@/lib/github-app.functions";
+import { protectedCopyPath } from "@/lib/remote-archive";
+import { BACKUP_ORIGINS, ORIGIN_LABEL, testableBackupName, type BackupOrigin, type RemoteBackupFile, type RemoteBackupList as RemoteList } from "@/lib/remote-backups";
+import { useAutoBackupStatus } from "@/components/portfolio/auto-backup-runner";
+import { ArchiveCleanup } from "./archive-cleanup";
 import { readLastRestoration, type RestorationReport } from "@/lib/remote-restoration";
 import { RemoteRestoration, RestorationReportView } from "./remote-restoration";
 
@@ -20,6 +23,21 @@ const kindStyle: Record<RemoteBackupFile["kind"], { border: string; text: string
   inattendu: { border: "border-border", text: "text-muted-foreground", Icon: FileQuestion },
 };
 
+const originTone: Record<BackupOrigin, string> = { manuelle: "border-success text-success", automatique: "border-info text-info", securite: "border-warning text-warning", protegee: "border-success text-success" };
+const sortDate = (file: RemoteBackupFile) => file.commitDate ?? file.nameDate;
+/** Regroupement par mois, du plus récent au plus ancien ; l'ordre des fichiers dans chaque mois est celui de la liste. */
+function byMonth(files: RemoteBackupFile[]) {
+  const groups: { key: string; label: string; files: RemoteBackupFile[] }[] = [];
+  for (const file of files) {
+    const iso = sortDate(file);
+    const key = iso ? `${new Date(iso).getFullYear()}-${String(new Date(iso).getMonth() + 1).padStart(2, "0")}` : "sans-date";
+    const label = iso ? new Date(iso).toLocaleDateString("fr-FR", { month: "long", year: "numeric" }) : "Sans date connue";
+    const group = groups.find(g => g.key === key);
+    if (group) group.files.push(file); else groups.push({ key, label, files: [file] });
+  }
+  return groups;
+}
+
 function DateLine({ label, iso, note }: { label: string; iso: string | null; note: string }) {
   return <div className="min-w-0">
     <dt className="text-xs text-muted-foreground">{label}</dt>
@@ -27,13 +45,18 @@ function DateLine({ label, iso, note }: { label: string; iso: string | null; not
   </div>;
 }
 
-/** Consultation, test isolé et restauration confirmée à la demande : aucun bouton de suppression ou de déplacement. */
+/** Consultation, test isolé, restauration confirmée, copie protégée et nettoyage confirmé des seules sauvegardes automatiques hors politique. */
 export function RemoteBackupList() {
   const list = useServerFn(listRemoteBackups);
   const [result, setResult] = useState<RemoteList | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
   const [last, setLast] = useState<RestorationReport | null>(null);
+  const protect = useServerFn(protectRemoteBackup);
+  const auto = useAutoBackupStatus();
+  const [protecting, setProtecting] = useState("");
+  const [protection, setProtection] = useState<{ path: string; ok: boolean; message: string } | null>(null);
+  const lastVerified = auto?.lastSuccess?.path ?? null;
 
   const refresh = async () => {
     setBusy(true); setFailure("");
@@ -45,12 +68,28 @@ export function RemoteBackupList() {
   // Après une restauration : le bilan mémorisé et la nouvelle sauvegarde de sécurité apparaissent sans rechargement.
   const restored = () => { setLast(readLastRestoration(localStorage)); void refresh(); };
 
+  const protectFile = async (path: string) => {
+    setProtecting(path); setProtection(null);
+    try {
+      const response = await protect({ data: { path } });
+      setProtection(response.ok ? { path, ok: true, message: `Copie protégée créée et vérifiée : ${response.path}. L’original n’a pas été modifié.` } : { path, ok: false, message: `${response.message} Aucun fichier n’a été modifié ni supprimé.` });
+      if (response.ok) void refresh();
+    } catch { setProtection({ path, ok: false, message: "La copie protégée n’a pas pu être demandée (erreur réseau)." }); }
+    finally { setProtecting(""); }
+  };
+  // La dernière sauvegarde vérifiée par ce navigateur est conservée quoi qu'il arrive ; calcul stable entre deux rendus.
+  const protectedPaths = useMemo(() => lastVerified && testableBackupName(lastVerified) ? [lastVerified] : [], [lastVerified]);
+  const files = result?.ok ? result.files : [];
+  const paths = useMemo(() => new Set(files.map(file => file.path)), [files]);
+  const counts = useMemo(() => Object.fromEntries(BACKUP_ORIGINS.map(origin => [origin, files.filter(file => file.origin === origin && file.kind !== "essai").length])) as Record<BackupOrigin, number>, [files]);
+  const groups = useMemo(() => byMonth(files), [files]);
+
   const latest = result?.ok ? result.latestComplete : null;
   return <section className="space-y-3 border-b border-border pb-6" aria-label="Sauvegardes distantes sur GitHub" data-testid="remote-backups">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="min-w-0">
         <h2 className="text-base font-semibold">Sauvegardes distantes · GitHub</h2>
-        <p className="text-sm text-muted-foreground">Dépôt privé <span className="font-medium break-all">shamiherve/equilibre-data</span> · aucun fichier distant n’est jamais supprimé ni remplacé ; un contenu n’est téléchargé et déchiffré que pour un test ou une restauration que vous lancez.</p>
+        <p className="text-sm text-muted-foreground">Dépôt privé <span className="font-medium break-all">shamiherve/equilibre-data</span> · aucun fichier distant n’est jamais remplacé ; seules des sauvegardes automatiques hors politique peuvent être supprimées, après prévisualisation et confirmation. Un contenu n’est téléchargé et déchiffré que pour un test, une restauration ou la vérification de votre phrase.</p>
       </div>
       <Button size="sm" variant="outline" disabled={busy} onClick={() => void refresh()}><RefreshCw className={busy ? "animate-spin motion-reduce:animate-none" : ""} />{busy ? "Lecture…" : "Actualiser la liste"}</Button>
     </div>
@@ -76,13 +115,21 @@ export function RemoteBackupList() {
         <div><dt className="text-xs text-muted-foreground">Liste lue le</dt><dd className="text-sm tabular-nums">{local(result.checkedAt)}</dd></div>
       </dl>
       {result.truncated && <p className="text-sm text-warning">GitHub a renvoyé une liste partielle : certains fichiers peuvent manquer.</p>}
-      <ul className="space-y-3">
-        {result.files.map(file => {
+      <dl className="grid gap-3 border-l-2 border-border bg-surface-muted p-4 sm:grid-cols-4" data-testid="origin-counts">
+        {BACKUP_ORIGINS.map(origin => <div key={origin}><dt className="text-xs text-muted-foreground">{{ manuelle: "Manuelles", automatique: "Automatiques", securite: "De sécurité (avant restauration)", protegee: "Protégées" }[origin]}</dt><dd className="text-lg font-semibold tabular-nums">{counts[origin]}</dd></div>)}
+      </dl>
+      <ArchiveCleanup files={files} protectedPaths={protectedPaths} onDone={() => void refresh()} />
+      <div className="space-y-3">
+        {groups.map((group, index) => <details key={group.key} open={index === 0} className="space-y-3" data-testid="backup-month">
+          <summary className="cursor-pointer border-b border-border py-2 text-sm font-semibold first-letter:uppercase">{group.label} · {group.files.length} fichier{group.files.length > 1 ? "s" : ""}</summary>
+          <ul className="space-y-3 pt-3">
+            {group.files.map(file => {
           const style = kindStyle[file.kind];
           return <li key={file.path} data-testid="remote-backup-file" className={`space-y-3 border-l-2 ${style.border} bg-surface-muted p-4`}>
             <div className="min-w-0 space-y-1">
               <p className={`flex items-center gap-2 text-sm font-semibold ${style.text}`}><style.Icon className="size-4 shrink-0" />{file.kindLabel}</p>
               <p className="font-mono text-sm break-all">{file.name}</p>
+              {file.origin && <p className="flex flex-wrap items-center gap-2 text-xs"><span data-testid="backup-origin" className={`border px-1.5 py-0.5 font-medium ${originTone[file.origin]}`}>{file.origin === "protegee" && <ShieldCheck className="mr-1 inline size-3" />}{ORIGIN_LABEL[file.origin]}</span>{file.origin !== "automatique" && <span className="text-muted-foreground">jamais supprimée par un nettoyage</span>}{file.path === lastVerified && <span className="text-success">dernière sauvegarde vérifiée par ce navigateur</span>}</p>}
               <p className="text-xs text-muted-foreground">{file.kindBasis}</p>
             </div>
             <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -97,12 +144,20 @@ export function RemoteBackupList() {
                 {file.kind === "essai"
                   ? <p className="border-t border-border pt-3 text-xs text-muted-foreground">Restauration indisponible : un fichier d’essai ne peut pas être restauré.</p>
                   : <RemoteRestoration path={file.path} onRestored={restored} />}
+                {file.origin === "automatique" && <div className="space-y-2 border-t border-border pt-3">
+                  {paths.has(protectedCopyPath(file.path) ?? "")
+                    ? <p className="flex items-center gap-2 text-xs text-success"><ShieldCheck className="size-4 shrink-0" />Une copie protégée de cette sauvegarde existe déjà.</p>
+                    : <Button size="sm" variant="outline" disabled={protecting !== ""} onClick={() => void protectFile(file.path)}><ShieldPlus className="text-success" />{protecting === file.path ? "Copie et vérification…" : "Protéger cette sauvegarde"}</Button>}
+                  {protection?.path === file.path && <p role={protection.ok ? "status" : "alert"} className={`text-sm ${protection.ok ? "text-success" : "text-destructive"}`}>{protection.message}</p>}
+                </div>}
               </>
               : <p className="border-t border-border pt-3 text-xs text-muted-foreground">Test et restauration indisponibles : seuls les fichiers de backups/ au nom daté de l’application sont admis.</p>}
           </li>;
-        })}
-      </ul>
-      <p className="text-xs text-muted-foreground">Git ne conserve pas de date propre à un fichier : la date du commit est l’heure d’enregistrement chez GitHub, la date du nom est l’heure de l’ordinateur qui a créé la sauvegarde. Classement par date du commit, à défaut par date du nom. Figurer dans cette liste ne prouve pas qu’un fichier est valide : seuls le déchiffrement et la validation l’établissent. Une restauration ne remplace vos données qu’après le récapitulatif, votre confirmation et la sauvegarde de sécurité de l’état actuel.</p>
+            })}
+          </ul>
+        </details>)}
+      </div>
+      <p className="text-xs text-muted-foreground">Git ne conserve pas de date propre à un fichier : la date du commit est l’heure d’enregistrement chez GitHub, la date du nom est l’heure de l’ordinateur qui a créé la sauvegarde. Regroupement par mois et classement par date du commit, à défaut par date du nom ; l’origine (manuelle, automatique, de sécurité, protégée) se lit dans le dossier du fichier, sans ouvrir son contenu. Figurer dans cette liste ne prouve pas qu’un fichier est valide : seuls le déchiffrement et la validation l’établissent. Une restauration ne remplace vos données qu’après le récapitulatif, votre confirmation et la sauvegarde de sécurité de l’état actuel.</p>
     </>}
   </section>;
 }

@@ -232,6 +232,7 @@ export class AutoBackupEngine {
   private sessionTimer: Timer | null = null;
   private queue: Promise<void> = Promise.resolve();
   private status: AutoBackupStatus;
+  private readonly work = new Set<Promise<unknown>>();
 
   constructor(deps: AutoBackupDeps) {
     this.deps = deps;
@@ -240,6 +241,13 @@ export class AutoBackupEngine {
   }
 
   getStatus() { return this.status; }
+  private track<T>(job: Promise<T>) {
+    this.work.add(job);
+    void job.then(() => { this.work.delete(job); }, () => { this.work.delete(job); });
+    return job;
+  }
+  /** Se résout quand aucune évaluation ni sauvegarde n'est en cours. */
+  async idle() { while (this.work.size) await Promise.allSettled([...this.work]); }
   subscribe(listener: (status: AutoBackupStatus) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
 
   /** Démarre la surveillance : première vérification, relecture légère périodique et vérification quotidienne. */
@@ -310,7 +318,7 @@ export class AutoBackupEngine {
 
   /** Les évaluations se suivent sans se chevaucher, pour qu'un état ancien ne remplace jamais un état plus récent. */
   private evaluate(force: boolean, initial = false) {
-    this.queue = this.queue.then(() => this.evaluateNow(force, initial)).catch(() => { /* l'état affiché reste le dernier connu */ });
+    this.queue = this.track(this.queue.then(() => this.evaluateNow(force, initial)).catch(() => { /* l'état affiché reste le dernier connu */ }));
     return this.queue;
   }
   private async evaluateNow(force: boolean, initial: boolean) {
@@ -349,7 +357,7 @@ export class AutoBackupEngine {
       this.retryAt ?? 0,
     );
     if (!sessionActive(this.session, now())) { this.session = null; this.emit(); return; }
-    if (!this.running) this.timer = this.deps.setTimer(() => { void this.fire(); }, Math.min(Math.max(0, this.dueAt - now()), 2_000_000_000));
+    if (!this.running) this.timer = this.deps.setTimer(() => { void this.track(this.fire()); }, Math.min(Math.max(0, this.dueAt - now()), 2_000_000_000));
     this.emit();
   }
 

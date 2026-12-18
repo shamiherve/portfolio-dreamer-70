@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { Button } from "@/components/ui/button";
 import { ChartNoAxesCombined, SlidersHorizontal, FlaskConical, LayoutDashboard, List, Target, ShieldCheck, History, Settings2 } from "lucide-react";
 import { ThemeToggle } from "./theme-toggle";
+import { AutoBackupBadge } from "./auto-backup-runner";
 
 export function PortfolioNavigation() {
   return <nav className="border-b border-border bg-surface text-foreground"><div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-6">
@@ -16,6 +17,7 @@ export function PortfolioNavigation() {
       <Button asChild variant="ghost" size="sm"><Link to="/allocation" activeProps={{ className: "bg-secondary" }}><Target />Allocation cible</Link></Button>
       <Button asChild variant="ghost" size="sm"><Link to="/targets" activeProps={{ className: "bg-secondary" }}><SlidersHorizontal />Pondérations ETF</Link></Button>
       <Button asChild variant="ghost" size="sm"><Link to="/simulations" activeProps={{ className: "bg-secondary" }}><FlaskConical />Simulations</Link></Button>
+      <AutoBackupBadge />
        <ThemeToggle />
     </div>
   </div></nav>;

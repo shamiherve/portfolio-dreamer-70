@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { encryptedBackupEnvelopeSchema } from "./encrypted-backup";
+import { cleanAutomaticBackups, protectBackup, type CleanupResult } from "./remote-archive";
 import { fetchRemoteBackupList, storeEncryptedBackup, testableBackupName, testableBackupPathSchema, uploadContentProblem, type EncryptedDownloadResult, type EncryptedUploadResult, type RemoteBackupList } from "./remote-backups";
 
 const REPOSITORY = "shamiherve/equilibre-data";
@@ -387,3 +388,43 @@ export const listRemoteBackups = createServerFn({ method: "GET" }).handler(async
   }
   return fetchRemoteBackupList((url, init) => fetch(url, init), token);
 });
+
+
+/** Jeton d'installation pour les opérations d'archivage ; il ne quitte jamais ce fichier serveur. */
+async function archiveToken(): Promise<{ token: string } | { message: string }> {
+  const appId = process.env["GITHUB_APP_ID"];
+  const installationId = process.env["GITHUB_INSTALLATION_ID"];
+  const privateKey = process.env["GITHUB_APP_PRIVATE_KEY"];
+  if (!appId || !installationId || !privateKey) return { message: "Secrets GitHub App absents de l’environnement serveur." };
+  try {
+    const jwt = await createAppJwt(appId, privateKey);
+    const response = await fetch(`https://api.github.com/app/installations/${encodeURIComponent(installationId)}/access_tokens`, {
+      method: "POST", headers: writeHeaders(jwt), body: JSON.stringify({}), signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) return { message: await providerError(response) };
+    return { token: z.object({ token: z.string().min(1) }).parse(await response.json()).token };
+  } catch (error) {
+    return { message: error instanceof Error ? `Authentification impossible : ${error.message}` : "Authentification impossible." };
+  }
+}
+
+/**
+ * Nettoyage confirmé : ne supprime que des sauvegardes automatiques que la politique, recalculée ici sur l'état
+ * réel du dépôt, place hors conservation. L'historique Git n'est jamais réécrit.
+ */
+export const cleanRemoteAutomaticBackups = createServerFn({ method: "POST" })
+  .inputValidator((input: unknown) => z.object({ paths: z.array(testableBackupPathSchema).min(1).max(500), protectedPaths: z.array(testableBackupPathSchema).max(10).default([]) }).strict().parse(input))
+  .handler(async ({ data }): Promise<CleanupResult> => {
+    const access = await archiveToken();
+    if ("message" in access) return { ok: false, message: `${access.message} Aucun fichier n’a été supprimé.`, cleanedAt: new Date().toISOString() };
+    return cleanAutomaticBackups((url, init) => fetch(url, init), access.token, data);
+  });
+
+/** Copie protégée d'une sauvegarde du dépôt : contenu chiffré recopié tel quel, original intact. */
+export const protectRemoteBackup = createServerFn({ method: "POST" })
+  .inputValidator((input: unknown) => z.object({ path: testableBackupPathSchema }).strict().parse(input))
+  .handler(async ({ data }): Promise<EncryptedUploadResult> => {
+    const access = await archiveToken();
+    if ("message" in access) return { ok: false, step: "authentification", message: access.message, filename: data.path, uploadedAt: new Date().toISOString() };
+    return protectBackup((url, init) => fetch(url, init), access.token, data.path);
+  });

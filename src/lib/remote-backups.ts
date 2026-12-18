@@ -262,7 +262,7 @@ export function uploadContentProblem(content: string): string | null {
   return isTrialBackup(content) ? "Fichier d’essai : il ne peut pas être rangé avec les sauvegardes du dépôt privé." : null;
 }
 
-export type WriteFetch = (url: string, init: { method: "GET" | "PUT" | "DELETE"; headers: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<Response>;
+export type WriteFetch = (url: string, init: { method: "GET" | "PUT"; headers: Record<string, string>; body?: string; signal?: AbortSignal }) => Promise<Response>;
 export const sha256Hex = async (value: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))), byte => byte.toString(16).padStart(2, "0")).join("");
 export const textToBase64 = (value: string) => {
   const bytes = new TextEncoder().encode(value);
