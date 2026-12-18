@@ -1,6 +1,6 @@
 import { readCompleteBackup } from "./backup-restoration";
 import { atomicLocalWrite, snapshot, type LocalStorageAccess } from "./local-transaction";
-import { registryChanges, validateRegistry, readRegistry, visibleInstruments, emptyRegistry, deletionBlockers, REGISTRY_KEY, type FinancialRegistry } from "./financial-registry";
+import { registryChanges, validateRegistry, readRegistry, visibleInstruments, emptyRegistry, deletionBlockers, replacedByQuote, REGISTRY_KEY, type FinancialRegistry } from "./financial-registry";
 import { assertNoNewIdentityIssues } from "./business-guards";
 
 /** Recheck current browser references, download verified complete backup, then journal only the independent registry. */
@@ -19,7 +19,7 @@ export function writeRegistry(storage: LocalStorageAccess, update: (r: Financial
     const original = visibleInstruments(emptyRegistry(), p, w).find(x => x.id === i.legacyRef);
     if (!original || ["id", "accountId", "isin", "ticker", "exchange", "currency", "type", "quantity", "mode", "classId"].some(k => original[k as keyof typeof original] !== i[k as keyof typeof i])) throw new Error("Identité, quantité et cotation existantes protégées.");
   }
-  if (before.valuations.some(v => !next.valuations.some(n => JSON.stringify(n) === JSON.stringify(v)))) throw new Error("Les valorisations précédentes ne peuvent pas être supprimées ou écrasées.");
+  if (before.valuations.some(v => !next.valuations.some(n => JSON.stringify(n) === JSON.stringify(v)) && !replacedByQuote(before, next, v))) throw new Error("Les valorisations précédentes ne peuvent pas être supprimées ou écrasées.");
   // Deletion is explicit and never cascades: each removed item must be free of instruments, valuations and ledger events, rechecked here against current data.
   const events = safety.backup.ledger.events;
   for (const a of before.accounts.filter(a => !next.accounts.some(n => n.id === a.id))) { const b = deletionBlockers(before, "account", a.id, events); if (b.length) throw new Error(`Suppression de « ${a.name} » impossible : ${b.join(" ")}`); }

@@ -4,11 +4,12 @@ import { initialWealth, WEALTH_KEY } from "./wealth";
 import { emptyLedger, LEDGER_KEY } from "./ledger";
 import { snapshot } from "./local-transaction";
 import { writeRegistry } from "./financial-storage";
-import { emptyRegistry, effectiveValuations, saveInstrument, REGISTRY_KEY, type FinancialInstrument, type FinancialRegistry } from "./financial-registry";
+import { appendValuation, emptyRegistry, effectiveValuations, registrySchema, saveInstrument, REGISTRY_KEY, type FinancialInstrument, type FinancialRegistry } from "./financial-registry";
 import type { MarketResult } from "./market";
 import { applyProposals, confirmRefresh, marketItem, prepareRefreshBackup, proposeValuations, refreshableInstruments } from "./registry-refresh";
 import { SAFETY_KEY } from "./local-transaction";
-import { parseRestoration } from "./backup-restoration";
+import { parseRestoration, readCompleteBackup } from "./backup-restoration";
+import { dataFingerprint } from "./auto-backup";
 
 const now = "2026-12-17T20:00:00.000Z";
 const base: FinancialInstrument = { id: "pg", legacyRef: null, accountId: "cto", name: "Procter & Gamble", isin: "US7427181091", ticker: "PG", exchange: "NYSE", currency: "USD", type: "stock", mode: "auto", active: true, classId: "stocks", quantity: 0.159842 };
@@ -72,15 +73,15 @@ describe("« Actualiser tous les cours » for instruments created in Gestion", (
     expect(r2.valuations.map(v => v.date)).toEqual(["2026-12-07", "2026-12-17"]); expect(r2.valuations[0]).toEqual(r1.valuations[0]);
     expect(r2.instruments).toEqual(r0.instruments);
   });
-  it("creates no duplicate: an identical same-day quote is not proposed, a different one corrects the day and keeps the old line", () => {
+  it("creates no duplicate: an identical same-day quote is not proposed, a different one replaces the automatic line of that day", () => {
     const r0 = registry(base);
     const r1 = applyProposals(r0, proposeValuations(r0, [base], [result(base, 171.79, "NYSE")], fx, now, id).proposals, now);
     const same = proposeValuations(r1, [base], [result(base, 171.79, "NYSE")], fx, now, id);
     expect(same.proposals).toEqual([]); expect(same.unchanged.map(i => i.id)).toEqual(["pg"]);
     const later = "2026-12-17T21:40:00.000Z";
     const r2 = applyProposals(r1, proposeValuations(r1, [base], [result(base, 172.5, "NYSE", { quote: { price: 172.5, currency: "USD", timestamp: later } })], fx, later, id).proposals, later);
-    expect(r2.valuations).toHaveLength(2); expect(effectiveValuations(r2).filter(v => v.instrumentId === "pg")).toHaveLength(1);
-    expect(r2.valuations[1]?.supersedes).toBe(r1.valuations[0]?.id);
+    expect(r2.valuations).toHaveLength(1); expect(effectiveValuations(r2).filter(v => v.instrumentId === "pg")).toHaveLength(1);
+    expect(r2.valuations[0]?.quote?.price).toBe(172.5); expect(r2.valuations[0]?.supersedes).toBeNull();
   });
   it("refuses at the write boundary when the instrument changed since the proposal", () => {
     const r0 = registry(base); const { proposals } = proposeValuations(r0, [base], [result(base, 171.79, "NYSE")], fx, now, id);
@@ -126,5 +127,81 @@ describe("« Actualiser tous les cours » for instruments created in Gestion", (
     const failing = store(r0);
     expect(() => prepareRefreshBackup(failing, () => { throw new Error("téléchargement impossible"); })).toThrow(/téléchargement impossible/);
     expect(JSON.parse(failing.getItem(REGISTRY_KEY)!).valuations).toHaveLength(0);
+  });
+});
+
+describe("une seule valorisation automatique par instrument et par jour", () => {
+  const at1 = "2026-12-17T15:00:00.000Z", at2 = "2026-12-17T15:15:00.000Z", at3 = "2026-12-17T15:30:00.000Z", next1 = "2026-12-18T15:00:00.000Z";
+  const quote = (i: FinancialInstrument, price: number, at: string, exchange = "NYSE") => result(i, price, exchange, { quote: { price, currency: i.currency, timestamp: at } });
+  const refresh = (r: FinancialRegistry, items: FinancialInstrument[], results: MarketResult[], at: string) => applyProposals(r, proposeValuations(r, items, results, { ...fx, date: at.slice(0, 10) }, at, id).proposals, at);
+  const manual = (i: FinancialInstrument, date: string, value: number, at: string, vid: string) => ({ id: vid, instrumentId: i.id, accountId: i.accountId, date, value, comment: "Saisie", at, supersedes: null, origin: "manual" as const, externalFlow: null, quote: null });
+  const euro: FinancialInstrument = { ...base, id: "fonds", name: "Fonds en euros fictif", isin: "", ticker: "", exchange: "", currency: "EUR", type: "euro", mode: "manual" };
+  const of = (r: FinancialRegistry, i: string) => r.valuations.filter(v => v.instrumentId === i);
+
+  it("deux actualisations le même jour : une seule ligne automatique, avec la dernière valeur", () => {
+    const r1 = refresh(registry(base), [base], [quote(base, 171.79, at1)], at1);
+    const r2 = refresh(r1, [base], [quote(base, 172.5, at2)], at2);
+    const r3 = refresh(r2, [base], [quote(base, 173.1, at3)], at3);
+    expect(r3.valuations).toHaveLength(1);
+    expect(r3.valuations[0]).toMatchObject({ date: "2026-12-17", origin: "quote", supersedes: null, quote: { price: 173.1 } });
+  });
+  it("actualisation le lendemain : les deux jours sont conservés, la veille à l'identique", () => {
+    const r1 = refresh(registry(base), [base], [quote(base, 171.79, at1)], at1);
+    const r2 = refresh(r1, [base], [quote(base, 174, next1)], next1);
+    expect(r2.valuations.map(v => v.date)).toEqual(["2026-12-17", "2026-12-18"]);
+    expect(r2.valuations[0]).toEqual(r1.valuations[0]);
+    const r3 = refresh(r2, [base], [quote(base, 175, "2026-12-18T15:20:00.000Z")], "2026-12-18T15:20:00.000Z");
+    expect(r3.valuations.map(v => [v.date, v.quote?.price])).toEqual([["2026-12-17", 171.79], ["2026-12-18", 175]]);
+    expect(r3.valuations[0]).toEqual(r1.valuations[0]);
+  });
+  it("valorisation manuelle le même jour : intacte après plusieurs actualisations automatiques", () => {
+    const m = manual(base, "2026-12-17", 25, "2026-12-17T09:00:00.000Z", "manuelle-1");
+    let r = appendValuation(registry(base), m, at1);
+    for (const [price, at] of [[171.79, at1], [172.5, at2], [173.1, at3]] as const) r = refresh(r, [base], [quote(base, price, at)], at);
+    expect(r.valuations.find(v => v.id === "manuelle-1")).toEqual(m);
+    expect(r.valuations.filter(v => v.origin === "quote")).toHaveLength(1);
+    expect(r.valuations.find(v => v.origin === "quote")).toMatchObject({ supersedes: "manuelle-1", quote: { price: 173.1 } });
+  });
+  it("support non coté : jamais proposé, historique inchangé", () => {
+    let r = appendValuation(registry(base, euro), manual(euro, "2026-12-16", 1000, "2026-12-16T09:00:00.000Z", "e1"), at1);
+    r = appendValuation(r, manual(euro, "2026-12-17", 1001, "2026-12-17T09:00:00.000Z", "e2"), at1);
+    const before = of(r, "fonds");
+    expect(refreshableInstruments(r, initialPortfolio(), initialWealth()).items.map(i => i.id)).not.toContain("fonds");
+    r = refresh(refresh(r, [base], [quote(base, 171.79, at1)], at1), [base], [quote(base, 172.5, at2)], at2);
+    expect(of(r, "fonds")).toEqual(before);
+  });
+  it("plusieurs instruments : aucune interaction entre leurs valorisations", () => {
+    const r1 = refresh(registry(base, nestle), [base, nestle], [quote(base, 171.79, at1), quote(nestle, 84.5, at1, "SIX Swiss Exchange")], at1);
+    const r2 = refresh(r1, [base], [quote(base, 172.5, at2)], at2);
+    expect(of(r2, "nesn")).toEqual(of(r1, "nesn"));
+    expect(of(r2, "pg")).toHaveLength(1); expect(of(r2, "pg")[0]?.quote?.price).toBe(172.5);
+  });
+  it("écriture protégée : le remplacement passe, toute autre disparition reste refusée", () => {
+    const r1 = refresh(appendValuation(registry(base), manual(base, "2026-12-16", 25, "2026-12-16T09:00:00.000Z", "m0"), at1), [base], [quote(base, 171.79, at1)], at1);
+    const s = store(r1); const { proposals } = proposeValuations(r1, [base], [quote(base, 172.5, at2)], fx, at2, id);
+    const written = confirmRefresh(s, proposals, snapshot(s), new Date().toISOString());
+    expect(written.valuations.map(v => [v.date, v.origin])).toEqual([["2026-12-16", "manual"], ["2026-12-17", "quote"]]);
+    expect(JSON.parse(s.getItem(SAFETY_KEY)!).financialRegistry.valuations).toEqual(r1.valuations);
+    const drop = (keep: (v: FinancialRegistry["valuations"][number]) => boolean) => () => writeRegistry(s, r => ({ ...r, valuations: r.valuations.filter(keep) }), snapshot(s), () => {});
+    expect(drop(v => v.origin !== "quote")).toThrow(/ne peuvent pas être supprimées/);
+    expect(drop(v => v.id !== "m0")).toThrow(/ne peuvent pas être supprimées/);
+    const fake = { ...written.valuations[1]!, id: "autre-jour", date: "2026-12-16" };
+    expect(() => writeRegistry(s, r => ({ ...r, valuations: [...r.valuations.filter(v => v.origin !== "quote"), fake] }), snapshot(s), () => {})).toThrow();
+  });
+  it("empreinte de sauvegarde inchangée après de simples actualisations automatiques", async () => {
+    // Journal présent, comme dans un registre déjà utilisé.
+    const s = store({ ...registry(base), journal: [] }); const before = await dataFingerprint(readCompleteBackup(s).backup);
+    for (const [price, at] of [[171.79, at1], [172.5, at2]] as const) { const r = readCompleteBackup(s).backup.financialRegistry!; confirmRefresh(s, proposeValuations(r, [base], [quote(base, price, at)], fx, at, id).proposals, snapshot(s), new Date().toISOString()); }
+    expect(JSON.parse(s.getItem(REGISTRY_KEY)!).valuations).toHaveLength(1);
+    expect(await dataFingerprint(readCompleteBackup(s).backup)).toBe(before);
+  });
+  it("anciennes données : les lignes déjà corrigées le même jour restent, seule la ligne automatique en vigueur est remplacée, et la sauvegarde reste restaurable", () => {
+    const r0 = refresh(registry(base), [base], [quote(base, 171.79, at1)], at1); const q1 = r0.valuations[0]!;
+    // Format d'avant la règle : deux lignes automatiques le même jour, la seconde corrigeant la première.
+    const legacy = registrySchema.parse({ ...r0, valuations: [q1, { ...q1, id: "ancienne-2", at: at2, value: q1.value + 1, supersedes: q1.id }] });
+    const r1 = refresh(legacy, [base], [quote(base, 173.1, at3)], at3);
+    expect(r1.valuations[0]).toEqual(q1); expect(r1.valuations).toHaveLength(2);
+    expect(r1.valuations[1]).toMatchObject({ supersedes: q1.id, quote: { price: 173.1 } });
+    const s = store(r1); expect(parseRestoration(readCompleteBackup(s).content).kind).toBe("complete-v2");
   });
 });

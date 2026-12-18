@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { usePortfolio } from "@/lib/use-portfolio";
 import { useWealth } from "@/lib/use-wealth";
 import { useFinancialRegistry } from "@/lib/use-financial-registry";
-import { accountTypes, instrumentTypes, visibleAccounts, visibleInstruments, saveAccount, saveInstrument, appendValuation, effectiveValuations, latestValuation, valuationFromQuote, deletionBlockers, lastChange, deleteAccount, deleteInstrument, supportValue, type FinancialRegistry, type FinancialAccount, type FinancialInstrument, type Valuation } from "@/lib/financial-registry";
+import { accountTypes, instrumentTypes, visibleAccounts, visibleInstruments, saveAccount, saveInstrument, appendValuation, recordQuoteValuation, effectiveValuations, valuationFromQuote, deletionBlockers, lastChange, deleteAccount, deleteInstrument, supportValue, type FinancialRegistry, type FinancialAccount, type FinancialInstrument, type Valuation } from "@/lib/financial-registry";
 import { writeRegistry } from "@/lib/financial-storage";
 import { snapshot } from "@/lib/local-transaction";
 import { refreshMarket } from "@/lib/market.functions";
@@ -72,10 +72,8 @@ export function FinancialManager({ focusInstrument }: { focusInstrument?: string
       const q = result.results.find(x => x.id === i.id);
       if (!q) throw new Error("Aucun cours reçu ; valorisation manuelle disponible.");
       const v = valuationFromQuote(i, q, result.fx, result.at, makeId());
-      const old = latestValuation(registry, i.id, v.date);
-      if (old?.date === v.date) v.supersedes = old.id;
       setExpected(before);
-      setPending({ label: `Enregistrer ${eur(v.value)} au ${v.date} pour ${i.name} (${v.quote?.symbol}, ${v.quote?.exchange}) ?`, update: r => appendValuation(r, v, new Date().toISOString()) });
+      setPending({ label: `Enregistrer ${eur(v.value)} au ${v.date} pour ${i.name} (${v.quote?.symbol}, ${v.quote?.exchange}) ?`, update: r => recordQuoteValuation(r, v, new Date().toISOString()) });
     } catch (e) { setFailure(e instanceof Error ? e.message : "Cours indisponible ; dernier montant conservé."); }
     finally { setBusy(false); }
   }

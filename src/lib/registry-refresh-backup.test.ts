@@ -58,7 +58,7 @@ describe("valorisations des instruments ajoutés dans Gestion : sauvegarde GitHu
     const first = await t.save(170, session);
     expect(first.created).toMatch(/^backups\/auto\/equilibre-v2-/); expect(t.o.uploads).toBe(1); expect(t.quotes()).toBe(1);
     for (let i = 1; i <= 100; i += 1) expect((await t.save(170 + i, null)).created).toBeNull();
-    expect(t.o.uploads).toBe(1); expect(t.files.size).toBe(1); expect(t.quotes()).toBe(101);
+    expect(t.o.uploads).toBe(1); expect(t.files.size).toBe(1); expect(t.quotes()).toBe(1); // même jour : la ligne automatique est remplacée, jamais accumulée
     expect([PORTFOLIO_KEY, WEALTH_KEY, LEDGER_KEY, SIMULATIONS_KEY].map(k => t.map.get(k))).toEqual(untouched);
   }, 60_000);
 
@@ -68,7 +68,7 @@ describe("valorisations des instruments ajoutés dans Gestion : sauvegarde GitHu
     const simulations = JSON.parse(t.map.get(SIMULATIONS_KEY) as string); simulations[0].name = "Renommée"; t.map.set(SIMULATIONS_KEY, JSON.stringify(simulations));
     t.o.clock += 60_000;
     expect((await t.save(171, session)).created).not.toBeNull();
-    expect(t.o.uploads).toBe(2); expect(t.quotes()).toBe(2);
+    expect(t.o.uploads).toBe(2); expect(t.quotes()).toBe(1);
   });
 
   it("verrouillée, réseau coupé ou vérification en échec : aucune valorisation enregistrée", async () => {

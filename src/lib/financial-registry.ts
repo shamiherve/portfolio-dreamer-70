@@ -229,6 +229,24 @@ export function appendValuation(r: FinancialRegistry, v: Valuation, now: string)
   if (v.supersedes && !effectiveValuations(r).some(x => x.id === v.supersedes)) throw new Error("Valorisation déjà corrigée.");
   return registrySchema.parse({ ...r, valuations: [...r.valuations, valuationSchema.parse(v)] });
 }
+/**
+ * Automatic quote valuation: at most one per instrument and day. A new one replaces only the automatic valuation of
+ * that same day (it inherits what that one corrected); a manual entry of the day is corrected and kept, never removed,
+ * and other days are never touched. Lines recorded before this rule are left as they are.
+ */
+export function recordQuoteValuation(r: FinancialRegistry, v: Valuation, now: string) {
+  if (v.origin !== "quote") throw new Error("Seule une valorisation automatique issue d’un cours peut remplacer celle du jour.");
+  const old = latestValuation(r, v.instrumentId, v.date);
+  if (old?.date !== v.date) return appendValuation(r, { ...v, supersedes: null }, now);
+  if (old.origin !== "quote") return appendValuation(r, { ...v, supersedes: old.id }, now);
+  return appendValuation({ ...r, valuations: r.valuations.filter(x => x.id !== old.id) }, { ...v, supersedes: old.supersedes }, now);
+}
+/** Write-boundary check: a valuation may disappear only as the automatic one of a day replaced by a newer automatic one of that day. */
+export function replacedByQuote(before: FinancialRegistry, next: FinancialRegistry, removed: Valuation) {
+  if (removed.origin !== "quote" || before.valuations.some(x => x.supersedes === removed.id)) return false;
+  const successors = next.valuations.filter(n => !before.valuations.some(x => x.id === n.id) && n.origin === "quote" && n.instrumentId === removed.instrumentId && n.accountId === removed.accountId && n.date === removed.date);
+  return successors.length === 1 && successors[0]?.supersedes === removed.supersedes && !next.valuations.some(x => x.supersedes === successors[0]?.id);
+}
 /** Returns observed dates only. Unknown external flows break performance, rather than inventing investment returns. */
 export function registryHistory(r: FinancialRegistry, accountId: string) {
   const vs = effectiveValuations(r).filter(v => v.accountId === accountId);

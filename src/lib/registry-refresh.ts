@@ -4,7 +4,7 @@ import { MAX_VARIATION, type FxSnapshot, type IdentityInput, type MarketResult }
 import { readCompleteBackup } from "./backup-restoration";
 import { writeRegistry } from "./financial-storage";
 import { snapshot, type LocalStorageAccess } from "./local-transaction";
-import { appendValuation, latestValuation, valuationFromQuote, visibleAccounts, type FinancialInstrument, type FinancialRegistry, type Valuation } from "./financial-registry";
+import { recordQuoteValuation, latestValuation, valuationFromQuote, visibleAccounts, type FinancialInstrument, type FinancialRegistry, type Valuation } from "./financial-registry";
 
 /**
  * « Actualiser tous les cours » for instruments created in Gestion: the list is read from the registry at each click
@@ -43,15 +43,14 @@ export function proposeValuations(r: FinancialRegistry, items: readonly Financia
   }
   return { proposals, failures, unchanged };
 }
-/** Write boundary: rechecked against the registry as it is now; a same-day valuation is corrected, never duplicated or erased. */
+/** Write boundary: rechecked against the registry as it is now; one automatic valuation per instrument and day (recordQuoteValuation). */
 export function applyProposals(r: FinancialRegistry, confirmed: readonly QuoteProposal[], now: string): FinancialRegistry {
   let next = r;
   for (const { instrument, valuation } of confirmed) {
     const current = next.instruments.find(i => i.id === instrument.id);
     if (!current || !current.active || current.legacyRef || current.mode !== "auto") throw new Error(`${instrument.name} : instrument modifié depuis la proposition ; relancez l’actualisation.`);
     if (current.quantity !== instrument.quantity || current.currency !== instrument.currency || current.isin !== instrument.isin) throw new Error(`${instrument.name} : quantité ou identité modifiée depuis la proposition ; relancez l’actualisation.`);
-    const old = latestValuation(next, current.id, valuation.date);
-    next = appendValuation(next, { ...valuation, supersedes: old?.date === valuation.date ? old.id : null }, now);
+    next = recordQuoteValuation(next, valuation, now);
   }
   return next;
 }
