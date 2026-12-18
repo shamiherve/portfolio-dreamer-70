@@ -7,12 +7,14 @@ import type { Portfolio } from "./portfolio";
 import { atomicLocalWrite, snapshot, type LocalStorageAccess } from "./local-transaction";
 import { readRegistry, validateRegistry, REGISTRY_KEY, type FinancialRegistry } from "./financial-registry";
 import { snapshotsSchema, SNAPSHOTS_KEY, type Snapshots } from "./performance";
+import { migrateBackup } from "./backup-migrations";
+import { classifyBackupError } from "./backup-compatibility";
 
 export type CompleteBackup = Omit<FullBackup, "version"> & { version: 2; ledger: Ledger; financialRegistry?: FinancialRegistry; snapshots?: Snapshots };
 export function generateCompleteBackup(base: FullBackup, ledger: Ledger, extras: { financialRegistry?: FinancialRegistry; snapshots?: Snapshots } = {}) {
   const backup: CompleteBackup = { ...base, ...extras, version: 2, ledger: ledgerSchema.parse(ledger) };
   const content = JSON.stringify(backup, null, 2);
-  parseRestoration(content);
+  parseCurrent(JSON.parse(content));
   return { backup, content, filename: `equilibre-patrimoine-complet-v2-${base.exportedAt.replace(/[:.]/g, "-")}.json` };
 }
 export function readCompleteBackup(storage: Pick<Storage, "getItem">) {
@@ -23,13 +25,19 @@ export function readCompleteBackup(storage: Pick<Storage, "getItem">) {
   if (rawSnapshots !== null) extras.snapshots = snapshotsSchema.parse(JSON.parse(rawSnapshots));
   return { ...generateCompleteBackup(old.backup, readLedger(storage), extras), warnings: old.warnings };
 }
-export type Restoration = { kind: "complete-v2"; backup: CompleteBackup } | { kind: "complete-v1"; backup: FullBackup } | { kind: "etf-v1"; backup: Backup };
-export function parseRestoration(raw: string): Restoration {
-  const b: unknown = JSON.parse(raw);
+export type Restoration = { kind: "complete-v2"; backup: CompleteBackup } | { kind: "etf-v1"; backup: Backup };
+/**
+ * Règle explicite des sections que le format v2 n'écrit que si le navigateur d'origine les contenait :
+ * absente du fichier, la section est restaurée absente. Elle n'est jamais complétée par les données actuelles.
+ */
+export const OPTIONAL_SECTION_RULES = [
+  { field: "financialRegistry", label: "Gestion financière", key: REGISTRY_KEY, whenAbsent: "restaurée absente" },
+  { field: "snapshots", label: "Instantanés quotidiens", key: SNAPSHOTS_KEY, whenAbsent: "restaurée absente" },
+] as const;
+/** Validation du format actuel, sans migration ni classement : sert aussi aux contrôles d'écriture ordinaires. */
+function parseCurrent(b: unknown): { kind: "complete-v2"; backup: CompleteBackup } {
   const header = z.object({ format: z.string(), version: z.number() }).parse(b);
-  if (header.format === "equilibre-backup" && header.version === 1) return { kind: "etf-v1", backup: parseBackup(raw) };
   if (header.format !== "equilibre-full-backup") throw new Error("Format non reconnu.");
-  if (header.version === 1) return { kind: "complete-v1", backup: parseFullBackup(raw) };
   if (header.version !== 2 || !b || typeof b !== "object") throw new Error("Version non compatible.");
   const { ledger, financialRegistry, snapshots, ...base } = b as Record<string, unknown>;
   const checked = ledgerSchema.parse(ledger);
@@ -42,22 +50,31 @@ export function parseRestoration(raw: string): Restoration {
   if (snapshots !== undefined) extras.snapshots = snapshotsSchema.parse(snapshots);
   return { kind: "complete-v2", backup: { ...previous, ...extras, version: 2, ledger: checked } };
 }
+/**
+ * Lecture d'un fichier à restaurer : migration en mémoire vers le format actuel, puis validation.
+ * Tout refus est rangé dans sa famille (version plus récente, ancienne sans migration fiable, corrompue).
+ */
+export function parseRestoration(raw: string): Restoration {
+  const migrated = migrateBackup(raw);
+  // L'export ETF seul est un autre format, au périmètre explicite : il garde sa validation d'origine.
+  if (migrated.legacyEtf) return { kind: "etf-v1", backup: parseBackup(raw) };
+  try { return parseCurrent(JSON.parse(migrated.json)); }
+  catch (cause) { throw classifyBackupError(cause); }
+}
+/** Une seule règle quelle que soit la provenance du fichier : l'état restauré est celui de la sauvegarde, sans reste des données actuelles. */
 export function restoreBackup(storage: LocalStorageAccess, pending: Restoration, expected?: Record<string, string | null>) {
   // Revalidate at the write boundary, even when called without the file chooser.
   const checked = parseRestoration(JSON.stringify(pending.backup));
   const safety = readCompleteBackup(storage);
   const b = checked.backup;
   const values: Record<string, string | null> = { [PORTFOLIO_KEY]: JSON.stringify(b.portfolio), [SIMULATIONS_KEY]: JSON.stringify(b.simulations) };
-  // Absent extension sections have an explicit non-destructive legacy scope.
-  const incomingRegistry = checked.kind === "complete-v2" ? checked.backup.financialRegistry : undefined;
-  validateRegistry(incomingRegistry ?? readRegistry(storage), b.portfolio, checked.kind === "etf-v1" ? safety.backup.wealth : checked.backup.wealth, true);
-  values[REGISTRY_KEY] = incomingRegistry ? JSON.stringify(incomingRegistry) : storage.getItem(REGISTRY_KEY);
-  values[SNAPSHOTS_KEY] = checked.kind === "complete-v2" && checked.backup.snapshots ? JSON.stringify(checked.backup.snapshots) : storage.getItem(SNAPSHOTS_KEY);
-  if (checked.kind !== "etf-v1") {
+  if (checked.kind === "etf-v1") {
+    // Import ETF seul, périmètre explicite : les autres sections ne sont ni lues dans le fichier ni réécrites.
+    validateRegistry(readRegistry(storage), b.portfolio, safety.backup.wealth, true);
+  } else {
     values[WEALTH_KEY] = JSON.stringify(checked.backup.wealth); values[THEME_STORAGE_KEY] = checked.backup.theme;
-    values[LEDGER_KEY] = checked.kind === "complete-v2" ? JSON.stringify(checked.backup.ledger) : storage.getItem(LEDGER_KEY);
-    // A legacy file cannot delete or silently orphan the independent ledger.
-    if (checked.kind === "complete-v1" && readLedger(storage).events.some(e => !checked.backup.wealth.accounts.some(a => a.id === e.accountId) && !readRegistry(storage).accounts.some(a => a.id === e.accountId))) throw new Error("Sauvegarde v1 incompatible avec les comptes du grand livre actuel.");
+    values[LEDGER_KEY] = JSON.stringify(checked.backup.ledger);
+    for (const rule of OPTIONAL_SECTION_RULES) { const section = checked.backup[rule.field]; values[rule.key] = section === undefined ? null : JSON.stringify(section); }
   }
   atomicLocalWrite(storage, values, safety.content, expected);
   return safety;

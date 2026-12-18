@@ -18,6 +18,7 @@ export function RestorationReportView({ report }: { report: RestorationReport })
       <thead className="text-xs text-muted-foreground"><tr><th className="py-1 pr-3 font-normal">Élément</th><th className="py-1 pr-3 text-right font-normal">Sauvegarde</th><th className="py-1 text-right font-normal">Relu après restauration</th></tr></thead>
       <tbody>{report.counts.map(row => <tr key={row.label} className="border-t border-border"><td className="py-1 pr-3">{row.label}</td><td className="py-1 pr-3 text-right">{row.backup}</td><td className={`py-1 text-right ${row.backup === row.restored ? "text-success" : "text-warning"}`}>{row.restored}</td></tr>)}</tbody>
     </table></div>
+    {(report.absent?.length ?? 0) > 0 && <p className="text-warning">Sections absentes de la sauvegarde, donc absentes de ce navigateur après restauration : {report.absent?.join(" · ")}.{(report.removed?.length ?? 0) > 0 ? ` Retirées de ce navigateur et conservées dans la sauvegarde de sécurité : ${report.removed?.join(" · ")}.` : ""}</p>}
     {report.preserved.length > 0 && <p className="text-warning">Sections absentes de la sauvegarde, conservées telles qu’elles étaient dans ce navigateur : {report.preserved.join(" · ")}.</p>}
     <p className="text-muted-foreground">Les instantanés ont été repris tels qu’enregistrés : aucun n’a été recalculé ni réécrit.</p>
     {report.safety
@@ -113,7 +114,8 @@ export function RemoteRestoration({ path, label = "Restaurer cette sauvegarde…
       {comparison?.available
         ? <ul className="space-y-1">{comparison.sections.map(section => <li key={section.label} className={section.identical ? "text-muted-foreground" : "text-warning"}>{section.label} : {section.identical ? "identique aux données actuelles" : "différent — sera remplacé"}</li>)}</ul>
         : comparison && <p className="text-warning">{comparison.reason}</p>}
-      <p className="text-muted-foreground">Sections obligatoires toutes présentes et valides : portefeuille ETF, patrimoine, grand livre, simulations.{prepared.absent.length > 0 && ` Absentes de cette sauvegarde comme de ce navigateur : ${prepared.absent.join(" · ")} — rien n’est mélangé.`}</p>
+      <p className="text-muted-foreground">Sections obligatoires toutes présentes et valides : portefeuille ETF, patrimoine, grand livre, simulations.</p>
+      {prepared.absent.length > 0 && <p className="text-warning" data-testid="absent-sections">Absente{prepared.absent.length > 1 ? "s" : ""} de cette sauvegarde : {prepared.absent.join(" · ")}. Après restauration, {prepared.absent.length > 1 ? "ces sections seront absentes" : "cette section sera absente"} de ce navigateur, comme au moment de la sauvegarde.{prepared.removed.length > 0 ? ` Ce navigateur contient aujourd’hui ${prepared.removed.join(" et ")} : ${prepared.removed.length > 1 ? "elles seront retirées" : "elle sera retirée"}, jamais mélangée${prepared.removed.length > 1 ? "s" : ""} à la sauvegarde ; la sauvegarde de sécurité ${prepared.removed.length > 1 ? "les" : "la"} conserve.` : ""}</p>}
 
       <div className="space-y-1 border-t border-border pt-3">
         <p className="flex items-center gap-2 font-semibold"><ShieldCheck className="size-4 shrink-0 text-info" />Sauvegarde de sécurité avant remplacement</p>

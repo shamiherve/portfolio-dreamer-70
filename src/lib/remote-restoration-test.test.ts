@@ -77,7 +77,7 @@ describe("test isolé d'une sauvegarde choisie dans la liste distante", () => {
     // Enveloppe authentique d'un ancien format v1 : refusée par le contrôle existant.
     const v1 = generateFullBackup({ portfolio: initialPortfolio(), wealth: initialWealth(), simulations: [], theme: null }).content;
     const ancien = github({ [ESSAI]: (await encryptCompleteBackup(v1, PHRASE)).content });
-    await expect(runRemoteRestorationTest({ path: ESSAI, passphrase: PHRASE, download: ancien, storage: local.storage })).rejects.toThrow("complète v2");
+    await expect(runRemoteRestorationTest({ path: ESSAI, passphrase: PHRASE, download: ancien, storage: local.storage })).rejects.toThrow("sans migration fiable");
     // Contenu qui n'est pas une enveloppe chiffrée.
     const clair = github({ [ESSAI]: JSON.stringify({ test: "connexion" }) });
     await expect(runRemoteRestorationTest({ path: ESSAI, passphrase: PHRASE, download: clair, storage: local.storage })).rejects.toThrow();

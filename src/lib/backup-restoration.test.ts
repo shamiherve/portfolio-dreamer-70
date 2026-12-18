@@ -53,9 +53,10 @@ describe("Full restoration with safety and rollback", () => {
     for (const b of badFiles) expect(() => restoreBackup(s, parseRestoration(JSON.stringify(b)))).toThrow();
     expect(snapshot(s)).toEqual(before); expect(s.writes).toEqual([]);
   });
-  it("keeps v1 complete and legacy ETF files compatible with explicit non-destructive missing-ledger scope", () => {
-    const s = store(); const oldLedger = s.getItem(LEDGER_KEY); const { base } = fixture(); base.portfolio.budget = 321;
-    restoreBackup(s, parseRestoration(JSON.stringify(base))); expect(s.getItem(LEDGER_KEY)).toBe(oldLedger);
+  it("refuses a complete v1 file (no ledger, no reliable migration, no empty ledger invented) and keeps the ETF-only import within its explicit scope", () => {
+    const s = store(); const oldLedger = s.getItem(LEDGER_KEY); const { base } = fixture(); base.portfolio.budget = 321; const before = snapshot(s);
+    expect(() => parseRestoration(JSON.stringify(base))).toThrow(/Ancienne sauvegarde sans migration fiable.*grand livre.*consultable/);
+    expect(snapshot(s)).toEqual(before); expect(s.writes).toEqual([]);
     const wealth = s.getItem(WEALTH_KEY); const theme = s.getItem("equilibre.theme.v1");
     restoreBackup(s, parseRestoration(exportBackup(initialPortfolio(), [])));
     expect(s.getItem(WEALTH_KEY)).toBe(wealth); expect(s.getItem(LEDGER_KEY)).toBe(oldLedger); expect(s.getItem("equilibre.theme.v1")).toBe(theme);

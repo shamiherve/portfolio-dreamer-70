@@ -100,12 +100,16 @@ describe("Dynamic financial management without altering frozen portfolio", () =>
     s.setItem(REGISTRY_KEY, JSON.stringify(r)); const exported = readCompleteBackup(s); expect(exported.backup.financialRegistry).toEqual(r);
     s.setItem(REGISTRY_KEY, JSON.stringify(emptyRegistry())); restoreBackup(s, parseRestoration(exported.content)); expect(JSON.parse(s.getItem(REGISTRY_KEY) ?? "")).toEqual(r);
   });
-  it("preserves the registry when restoring old complete v2/v1 and ETF backups without its section", () => {
+  it("restores a complete v2 backup as saved: a registry absent from the file is absent afterwards; v1 is refused; the ETF-only import keeps its explicit scope", () => {
     const s = store(); const old = readCompleteBackup(s); s.setItem(REGISTRY_KEY, JSON.stringify(configured()));
-    restoreBackup(s, parseRestoration(old.content)); expect(JSON.parse(s.getItem(REGISTRY_KEY) ?? "")).toEqual(configured());
-    const { ledger, financialRegistry, snapshots, ...base } = old.backup;
-    restoreBackup(s, parseRestoration(JSON.stringify({ ...base, version: 1 }))); expect(JSON.parse(s.getItem(REGISTRY_KEY) ?? "")).toEqual(configured());
+    // Export ETF seul : périmètre explicite, la gestion financière n'est pas concernée.
     restoreBackup(s, parseRestoration(exportBackup(p(), []))); expect(JSON.parse(s.getItem(REGISTRY_KEY) ?? "")).toEqual(configured());
+    // Sauvegarde complète v1 : refusée, rien n'est écrit.
+    const { ledger, financialRegistry, snapshots, ...base } = old.backup; const before = snapshot(s);
+    expect(() => parseRestoration(JSON.stringify({ ...base, version: 1 }))).toThrow(/sans migration fiable/); expect(snapshot(s)).toEqual(before);
+    // Sauvegarde complète v2 sans la section : la section du navigateur est retirée, jamais conservée.
+    restoreBackup(s, parseRestoration(old.content)); expect(s.getItem(REGISTRY_KEY)).toBeNull();
+    expect(JSON.parse(JSON.parse(s.getItem(SAFETY_KEY) ?? "").financialRegistry ? "true" : "false")).toBe(true);
   });
   it("requires the downloaded backup before registry writes and preserves all old keys/calculations", () => {
     const s = store(); const before = snapshot(s); const portfolio = p(), wealth = initialWealth();

@@ -154,7 +154,7 @@ describe("restauration sécurisée d'une sauvegarde chiffrée du dépôt privé"
     await expect(prepare(CHOSEN, local, github({ [CHOSEN]: (await encryptCompleteBackup(JSON.stringify(partial), PHRASE)).content }))).rejects.toThrow();
     // Ancienne version v1 authentique.
     const v1 = generateFullBackup({ portfolio: initialPortfolio(), wealth: initialWealth(), simulations: [], theme: null }).content;
-    await expect(prepare(CHOSEN, local, github({ [CHOSEN]: (await encryptCompleteBackup(v1, PHRASE)).content }))).rejects.toThrow("complète v2");
+    await expect(prepare(CHOSEN, local, github({ [CHOSEN]: (await encryptCompleteBackup(v1, PHRASE)).content }))).rejects.toThrow("Ancienne sauvegarde sans migration fiable");
     // Sauvegarde v2 valide en apparence mais d'un portefeuille jamais constitué.
     const empty = plain({});
     await expect(prepare(CHOSEN, local, github({ [CHOSEN]: (await encryptCompleteBackup(empty, PHRASE)).content }))).rejects.toThrow("Sauvegarde vide, non restaurable");
@@ -290,17 +290,26 @@ describe("restauration sécurisée d'une sauvegarde chiffrée du dépôt privé"
     expect(local.data()).toBe(changed);
   });
 
-  it("11. jamais de mélange : une section absente de la sauvegarde mais présente dans ce navigateur bloque avant toute écriture", async () => {
+  it("11. jamais de mélange : une section absente de la sauvegarde est absente après restauration, même si ce navigateur en contient une", async () => {
     const snapshots = JSON.stringify({ version: 1, enabledAt: at, backupAt: at, items: [] });
     const registry = JSON.stringify(emptyRegistry());
     const bare = await sealed(entries(1));
     for (const [key, value, label] of [[SNAPSHOTS_KEY, snapshots, "Instantanés quotidiens"], [REGISTRY_KEY, registry, "Gestion financière"]] as const) {
       const local = store({ ...entries(2), [key]: value });
-      const beforeAll = JSON.stringify([...local.map.entries()]);
       const hub = github({ [CHOSEN]: bare });
-      await expect(prepare(CHOSEN, local, hub)).rejects.toThrow(new RegExp(`ne contient pas la section ${label}.*mélangerait`));
-      expect(hub.upload).not.toHaveBeenCalled();
-      expect(JSON.stringify([...local.map.entries()])).toBe(beforeAll);
+      const prepared = await prepare(CHOSEN, local, hub);
+      // Annoncé au récapitulatif : absentes du fichier, et celle de ce navigateur sera retirée.
+      expect(prepared.absent).toEqual(["Gestion financière", "Instantanés quotidiens"]);
+      expect(prepared.removed).toEqual([label]);
+      expect(prepared.planned[key]).toBeNull();
+      const outcome = await execute(prepared, local, hub);
+      if (!outcome.ok) throw new Error(outcome.message);
+      expect(local.map.has(key)).toBe(false);
+      expect(outcome.report).toMatchObject({ preserved: [], absent: ["Gestion financière", "Instantanés quotidiens"], removed: [label] });
+      // La sauvegarde de sécurité, elle, contient la section retirée : l'état remplacé reste récupérable.
+      const safetyPath = outcome.report.safety?.path ?? "";
+      const safety = JSON.parse(await decryptCompleteBackup(hub.files.get(safetyPath) ?? "", PHRASE)) as Record<string, unknown>;
+      expect(safety[key === SNAPSHOTS_KEY ? "snapshots" : "financialRegistry"]).toEqual(JSON.parse(value));
     }
     // La section apparaît dans ce navigateur entre le récapitulatif et la confirmation : rien n'est envoyé ni écrit.
     const late = store(entries(2));
@@ -338,10 +347,10 @@ describe("restauration sécurisée d'une sauvegarde chiffrée du dépôt privé"
     expect(() => assertRestorableContent(JSON.stringify(several))).toThrow("sections obligatoires absentes (Grand livre, Simulations)");
     // Section présente mais invalide : le chemin fautif est nommé.
     const invalid = JSON.parse(plain(entries(1))) as Record<string, unknown>; invalid["simulations"] = [{ id: "" }];
-    await expect(prepare(CHOSEN, local, github({ [CHOSEN]: await seal(invalid) }))).rejects.toThrow(/Sauvegarde invalide : .*simulations/);
+    await expect(prepare(CHOSEN, local, github({ [CHOSEN]: await seal(invalid) }))).rejects.toThrow(/Sauvegarde corrompue ou incohérente : .*simulations/);
     const badRegistry = { ...(JSON.parse(plain(entries(1))) as Record<string, unknown>), financialRegistry: { version: 9 } };
-    await expect(prepare(CHOSEN, local, github({ [CHOSEN]: await seal(badRegistry) }))).rejects.toThrow("Sauvegarde invalide");
-    expect(() => assertRestorableContent("{tronqué")).toThrow("Sauvegarde illisible");
+    await expect(prepare(CHOSEN, local, github({ [CHOSEN]: await seal(badRegistry) }))).rejects.toThrow("Sauvegarde plus récente que cette application : section Gestion financière en version 9");
+    expect(() => assertRestorableContent("{tronqué")).toThrow("Sauvegarde corrompue ou incohérente : contenu illisible");
     expect(assertRestorableContent(plain(entries(1))).kind).toBe("complete-v2");
     expect(JSON.stringify([...local.map.entries()])).toBe(beforeAll);
   });

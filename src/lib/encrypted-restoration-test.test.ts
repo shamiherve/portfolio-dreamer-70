@@ -26,7 +26,7 @@ describe("restauration chiffrée isolée", () => {
 
   it("refuse un ancien format au lieu de modifier sa restauration", () => {
     const legacy = generateFullBackup({ portfolio: initialPortfolio(), wealth: initialWealth(), simulations: [], theme: null }).content;
-    expect(parseRestoration(legacy).kind).toBe("complete-v1");
-    expect(() => simulateEncryptedRestoration(legacy)).toThrow("complète v2");
+    expect(() => parseRestoration(legacy)).toThrow(/sans migration fiable.*grand livre/);
+    expect(() => simulateEncryptedRestoration(legacy)).toThrow("sans migration fiable");
   });
 });

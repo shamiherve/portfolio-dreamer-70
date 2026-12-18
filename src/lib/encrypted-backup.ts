@@ -1,14 +1,23 @@
 import { z } from "zod";
+import { BackupCompatibilityError, classifyBackupError } from "./backup-compatibility";
 
 export const ENCRYPTED_BACKUP_FORMAT = "equilibre-encrypted-backup";
+/** Paramètre d'écriture des nouvelles sauvegardes. Le relever ne change rien à la lecture des anciennes. */
 export const PBKDF2_ITERATIONS = 600_000;
-const AAD = new TextEncoder().encode("equilibre-full-backup-v2");
 /**
- * Un fichier d'essai porte la marque `purpose: "essai"`, liée au chiffrement : la retirer rend le fichier
- * indéchiffrable. Une sauvegarde normale ne porte aucune marque, son enveloppe reste celle d'origine.
+ * Paramètres acceptés à la lecture, distincts de ceux d'écriture : le fichier dit lui-même comment il a été chiffré.
+ * Le plancher reste celui des premières sauvegardes ; ne jamais le relever, sinon elles deviendraient illisibles.
  */
-const TRIAL_AAD = new TextEncoder().encode("equilibre-full-backup-v2|essai");
+export const READABLE_ITERATIONS = { min: 600_000, max: 10_000_000 } as const;
+export const READABLE_ENVELOPE_VERSIONS = [1] as const;
+export const READABLE_BACKUP_VERSIONS = [2] as const;
+/**
+ * Donnée liée au chiffrement, déduite de la version déclarée par le fichier. Un fichier d'essai porte en plus la
+ * marque `purpose: "essai"` : la retirer rend le fichier indéchiffrable. Une sauvegarde normale ne porte aucune marque.
+ */
+const aad = (backupVersion: number, trial: boolean) => new TextEncoder().encode(`equilibre-full-backup-v${backupVersion}${trial ? "|essai" : ""}`);
 
+/** Enveloppe écrite aujourd'hui (contrôle des envois). */
 export const encryptedBackupEnvelopeSchema = z.object({
   format: z.literal(ENCRYPTED_BACKUP_FORMAT),
   version: z.literal(1),
@@ -24,6 +33,39 @@ export const encryptedBackupEnvelopeSchema = z.object({
 }).strict();
 
 export type EncryptedBackupEnvelope = z.infer<typeof encryptedBackupEnvelopeSchema>;
+
+const readableEnvelopeSchema = z.object({
+  format: z.literal(ENCRYPTED_BACKUP_FORMAT),
+  version: z.number().int(),
+  backupFormat: z.literal("equilibre-full-backup"),
+  backupVersion: z.number().int(),
+  cipher: z.string(),
+  kdf: z.string(),
+  iterations: z.number().int(),
+  salt: z.string().min(1),
+  iv: z.string().min(1),
+  ciphertext: z.string().min(1),
+  purpose: z.literal("essai").optional(),
+}).strict();
+const UPDATE = "mettez l’application à jour avant de lire ce fichier";
+
+/** Lit une enveloppe chiffrée, actuelle ou ancienne, et range tout refus dans sa famille. */
+export function readEncryptedEnvelope(content: string) {
+  let raw: unknown;
+  try { raw = JSON.parse(content); } catch { throw new BackupCompatibilityError("corrompue", "fichier chiffré illisible (JSON mal formé)"); }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || (raw as Record<string, unknown>)["format"] !== ENCRYPTED_BACKUP_FORMAT) throw new BackupCompatibilityError("corrompue", "ce fichier n’est pas une sauvegarde chiffrée Équilibre");
+  let envelope: z.infer<typeof readableEnvelopeSchema>;
+  try { envelope = readableEnvelopeSchema.parse(raw); }
+  catch (cause) { const failure = classifyBackupError(cause); throw new BackupCompatibilityError(failure.family, `enveloppe chiffrée — ${failure.detail}`); }
+  const newest = (known: readonly number[]) => Math.max(...known);
+  if (envelope.version > newest(READABLE_ENVELOPE_VERSIONS)) throw new BackupCompatibilityError("version-future", `enveloppe chiffrée en version ${envelope.version} ; ${UPDATE}`);
+  if (!READABLE_ENVELOPE_VERSIONS.some(v => v === envelope.version)) throw new BackupCompatibilityError("corrompue", `version d’enveloppe chiffrée inconnue (${envelope.version})`);
+  if (envelope.backupVersion > newest(READABLE_BACKUP_VERSIONS)) throw new BackupCompatibilityError("version-future", `sauvegarde chiffrée en version ${envelope.backupVersion} ; ${UPDATE}`);
+  if (!READABLE_BACKUP_VERSIONS.some(v => v === envelope.backupVersion)) throw new BackupCompatibilityError("ancienne-non-migrable", `sauvegarde chiffrée en version ${envelope.backupVersion} : aucune lecture de cette version n’est disponible`);
+  if (envelope.cipher !== "AES-256-GCM" || envelope.kdf !== "PBKDF2-SHA-256") throw new BackupCompatibilityError("version-future", `méthode de chiffrement inconnue de cette version (${envelope.cipher}, ${envelope.kdf}) ; ${UPDATE}`);
+  if (envelope.iterations < READABLE_ITERATIONS.min || envelope.iterations > READABLE_ITERATIONS.max) throw new BackupCompatibilityError("corrompue", `paramètre de chiffrement hors des bornes admises (${envelope.iterations} itérations)`);
+  return envelope;
+}
 
 const bytesToBase64 = (bytes: Uint8Array) => {
   let binary = "";
@@ -52,7 +94,7 @@ export async function encryptCompleteBackup(plainJson: string, passphrase: strin
   const salt = crypto.getRandomValues(new Uint8Array(32));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await deriveKey(passphrase, salt, PBKDF2_ITERATIONS);
-  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: options.trial ? TRIAL_AAD : AAD, tagLength: 128 }, key, new TextEncoder().encode(plainJson));
+  const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad(2, options.trial === true), tagLength: 128 }, key, new TextEncoder().encode(plainJson));
   const envelope: EncryptedBackupEnvelope = {
     format: ENCRYPTED_BACKUP_FORMAT,
     version: 1,
@@ -70,11 +112,11 @@ export async function encryptCompleteBackup(plainJson: string, passphrase: strin
 }
 
 export async function decryptCompleteBackup(content: string, passphrase: string): Promise<string> {
-  const envelope = encryptedBackupEnvelopeSchema.parse(JSON.parse(content));
+  const envelope = readEncryptedEnvelope(content);
   try {
     const key = await deriveKey(passphrase, base64ToBytes(envelope.salt), envelope.iterations);
     const decrypted = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: base64ToBytes(envelope.iv), additionalData: envelope.purpose === "essai" ? TRIAL_AAD : AAD, tagLength: 128 },
+      { name: "AES-GCM", iv: base64ToBytes(envelope.iv), additionalData: aad(envelope.backupVersion, envelope.purpose === "essai"), tagLength: 128 },
       key,
       base64ToBytes(envelope.ciphertext),
     );
@@ -86,7 +128,7 @@ export async function decryptCompleteBackup(content: string, passphrase: string)
 
 /** Vrai si le fichier chiffré se déclare lui-même fichier d'essai : il ne doit jamais être restauré ni rangé avec les sauvegardes. */
 export function isTrialBackup(content: string): boolean {
-  try { return encryptedBackupEnvelopeSchema.parse(JSON.parse(content)).purpose === "essai"; } catch { return false; }
+  try { return readEncryptedEnvelope(content).purpose === "essai"; } catch { return false; }
 }
 
 export function encryptedBackupFilename(exportedAt: string) {

@@ -1,0 +1,340 @@
+{
+  "portfolio": {
+    "positions": [
+      {
+        "id": "sp500",
+        "name": "BNP Paribas Easy S&P 500",
+        "isin": "FR0011550185",
+        "quantity": 2,
+        "price": 30,
+        "priceDate": "2026-11-23",
+        "target": 0,
+        "tradeTimestamp": "2026-11-24T12:00:00.000Z",
+        "quoteUpdatedAt": "2026-11-24T12:00:00.000Z",
+        "priceSource": "manual"
+      },
+      {
+        "id": "europe",
+        "name": "BNP Paribas Easy STOXX Europe 600",
+        "isin": "FR0011550193",
+        "quantity": 3,
+        "price": 31,
+        "priceDate": "2026-11-23",
+        "target": 0,
+        "tradeTimestamp": "2026-11-24T12:00:00.000Z",
+        "quoteUpdatedAt": "2026-11-24T12:00:00.000Z",
+        "priceSource": "euronext"
+      },
+      {
+        "id": "japan",
+        "name": "Amundi PEA Japon TOPIX",
+        "isin": "FR0013411980",
+        "quantity": 4,
+        "price": 32,
+        "priceDate": "2026-11-23",
+        "target": 0,
+        "tradeTimestamp": "2026-11-24T12:00:00.000Z",
+        "quoteUpdatedAt": "2026-11-24T12:00:00.000Z",
+        "priceSource": "euronext"
+      },
+      {
+        "id": "emerging",
+        "name": "Amundi PEA Émergent ESG Transition",
+        "isin": "FR0013412020",
+        "quantity": 5,
+        "price": 33,
+        "priceDate": "2026-11-23",
+        "target": 0,
+        "tradeTimestamp": "2026-11-24T12:00:00.000Z",
+        "quoteUpdatedAt": "2026-11-24T12:00:00.000Z",
+        "priceSource": "euronext"
+      }
+    ],
+    "budget": 150,
+    "updatedAt": "2026-11-24T12:00:00.000Z",
+    "targets": [],
+    "activeTargetId": null,
+    "transactions": [
+      {
+        "id": "t-fictif-1",
+        "positionId": "sp500",
+        "name": "BNP Paribas Easy S&P 500",
+        "type": "buy",
+        "quantity": 2,
+        "price": 29.5,
+        "date": "2026-02-03"
+      },
+      {
+        "id": "t-fictif-2",
+        "positionId": "etf-supprime",
+        "name": "ETF fictif supprimé",
+        "type": "buy",
+        "quantity": 1,
+        "price": 10,
+        "date": "2025-06-02"
+      }
+    ],
+    "feedUpdatedAt": "2026-11-24T12:00:00.000Z",
+    "quotesCheckedAt": "2026-11-24T12:00:00.000Z",
+    "quoteHistory": [
+      {
+        "isin": "FR0011550185",
+        "price": 30,
+        "currency": "EUR",
+        "tradeTimestamp": "2026-11-24T12:00:00.000Z",
+        "updateTimestamp": "2026-11-24T12:00:00.000Z"
+      }
+    ]
+  },
+  "wealth": {
+    "version": 1,
+    "accounts": [
+      {
+        "id": "pea",
+        "name": "PEA",
+        "target": 75,
+        "fractionalAllowed": false
+      },
+      {
+        "id": "cto",
+        "name": "CTO",
+        "target": 15,
+        "fractionalAllowed": true
+      },
+      {
+        "id": "av",
+        "name": "Assurance-vie",
+        "target": 10,
+        "fractionalAllowed": false
+      }
+    ],
+    "classes": [
+      {
+        "id": "etf",
+        "name": "ETF",
+        "parent": "equity",
+        "target": 70
+      },
+      {
+        "id": "stocks",
+        "name": "Actions",
+        "parent": "equity",
+        "target": 15
+      },
+      {
+        "id": "bonds",
+        "name": "Fonds & obligations",
+        "parent": null,
+        "target": 10
+      },
+      {
+        "id": "gold",
+        "name": "Métaux précieux (or)",
+        "parent": null,
+        "target": 5
+      }
+    ],
+    "mapping": [
+      {
+        "accountId": "pea",
+        "classId": "etf",
+        "target": 70
+      },
+      {
+        "accountId": "pea",
+        "classId": "stocks",
+        "target": 5
+      },
+      {
+        "accountId": "cto",
+        "classId": "stocks",
+        "target": 10
+      },
+      {
+        "accountId": "cto",
+        "classId": "gold",
+        "target": 5
+      },
+      {
+        "accountId": "av",
+        "classId": "bonds",
+        "target": 10
+      }
+    ],
+    "holdings": [
+      {
+        "id": "gold-ishares",
+        "name": "iShares Physical Gold ETC",
+        "isin": "IE00B4ND3602",
+        "ticker": "SGLN",
+        "exchange": "",
+        "accountId": "cto",
+        "classId": "gold",
+        "kind": "quantity",
+        "currency": "EUR",
+        "quantity": 1,
+        "price": 80,
+        "fxRate": 1,
+        "fractional": true,
+        "value": 0,
+        "priceDate": "2026-11-23"
+      },
+      {
+        "id": "fonds-euro",
+        "name": "Fonds Euro Nouvelle Génération",
+        "isin": "",
+        "ticker": "",
+        "exchange": "",
+        "accountId": "av",
+        "classId": "bonds",
+        "kind": "value",
+        "currency": "EUR",
+        "quantity": 0,
+        "price": null,
+        "fxRate": 1,
+        "fractional": false,
+        "value": 100,
+        "priceDate": "2026-11-23"
+      }
+    ],
+    "updatedAt": "2026-11-24T12:00:00.000Z"
+  },
+  "simulations": [
+    {
+      "id": "sim-fictive",
+      "name": "Simulation fictive",
+      "categories": [
+        {
+          "id": "a",
+          "name": "Actions",
+          "value": 1000,
+          "target": 60
+        },
+        {
+          "id": "b",
+          "name": "Obligations",
+          "value": 500,
+          "target": 40
+        }
+      ],
+      "budget": "250,50",
+      "savedAt": 1764000000000
+    }
+  ],
+  "theme": "dark",
+  "format": "equilibre-full-backup",
+  "version": 2,
+  "exportedAt": "2026-11-24T12:00:00.000Z",
+  "detachedTransactionPositionIds": [
+    "etf-supprime"
+  ],
+  "ledger": {
+    "version": 1,
+    "events": [
+      {
+        "id": "ev-depot",
+        "accountId": "pea",
+        "type": "deposit",
+        "operationDate": "2026-01-05",
+        "settlementDate": "2026-01-06",
+        "timestamp": null,
+        "isin": null,
+        "instrumentId": null,
+        "instrumentName": "",
+        "quantity": null,
+        "executionPrice": null,
+        "amount": 1000,
+        "fees": 0,
+        "taxes": 0,
+        "withholding": 0,
+        "currency": "EUR",
+        "fxRate": 1,
+        "splitRatio": null,
+        "transferId": null,
+        "source": {
+          "broker": "manual",
+          "file": "",
+          "sheet": "",
+          "row": 1,
+          "reference": "",
+          "importedAt": "2026-11-24T12:00:00.000Z"
+        }
+      },
+      {
+        "id": "ev-achat",
+        "accountId": "pea",
+        "type": "buy",
+        "operationDate": "2026-02-03",
+        "settlementDate": null,
+        "timestamp": null,
+        "isin": "FR0011550185",
+        "instrumentId": "etf:sp500",
+        "instrumentName": "BNP Paribas Easy S&P 500",
+        "quantity": 2,
+        "executionPrice": null,
+        "amount": 59,
+        "fees": 1,
+        "taxes": 0,
+        "withholding": 0,
+        "currency": "EUR",
+        "fxRate": 1,
+        "splitRatio": null,
+        "transferId": null,
+        "source": {
+          "broker": "fortuneo",
+          "file": "fictif.csv",
+          "sheet": "CSV",
+          "row": 2,
+          "reference": "REF-FICTIVE-1",
+          "importedAt": "2026-11-24T12:00:00.000Z",
+          "origin": "import",
+          "originalColumns": [
+            {
+              "heading": "Libellé",
+              "value": "ACHAT FICTIF"
+            }
+          ]
+        }
+      }
+    ],
+    "updatedAt": "2026-11-24T12:00:00.000Z",
+    "journal": [
+      {
+        "id": "j-1",
+        "at": "2026-11-24T12:00:00.000Z",
+        "action": "creation",
+        "eventId": "ev-depot",
+        "before": null,
+        "after": {
+          "id": "ev-depot",
+          "accountId": "pea",
+          "type": "deposit",
+          "operationDate": "2026-01-05",
+          "settlementDate": "2026-01-06",
+          "timestamp": null,
+          "isin": null,
+          "instrumentId": null,
+          "instrumentName": "",
+          "quantity": null,
+          "executionPrice": null,
+          "amount": 1000,
+          "fees": 0,
+          "taxes": 0,
+          "withholding": 0,
+          "currency": "EUR",
+          "fxRate": 1,
+          "splitRatio": null,
+          "transferId": null,
+          "source": {
+            "broker": "manual",
+            "file": "",
+            "sheet": "",
+            "row": 1,
+            "reference": "",
+            "importedAt": "2026-11-24T12:00:00.000Z"
+          }
+        }
+      }
+    ]
+  }
+}

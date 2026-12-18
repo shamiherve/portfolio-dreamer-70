@@ -1,10 +1,10 @@
 import { z } from "zod";
 import { checkBackupReadiness, createGuardedEncryptedBackup } from "./backup-guard";
-import { parseRestoration, restoreBackup, snapshot, type CompleteBackup } from "./backup-restoration";
+import { OPTIONAL_SECTION_RULES, parseRestoration, restoreBackup, snapshot, type CompleteBackup } from "./backup-restoration";
+import { BackupCompatibilityError, classifyBackupError } from "./backup-compatibility";
+import { migrateBackup } from "./backup-migrations";
 import { decryptCompleteBackup, isTrialBackup } from "./encrypted-backup";
 import { atomicLocalWrite, DATA_KEYS, type LocalStorageAccess } from "./local-transaction";
-import { REGISTRY_KEY } from "./financial-registry";
-import { SNAPSHOTS_KEY } from "./performance";
 import { knownTestContent, testableBackupName, type EncryptedDownloadResult } from "./remote-backups";
 import { compareWithCurrentData, runRemoteRestorationTest, type RemoteRestorationResult } from "./remote-restoration-test";
 
@@ -36,8 +36,10 @@ export type PreparedRestoration = {
   test: RemoteRestorationResult;
   exportedAt: string;
   contents: { label: string; value: number }[];
-  /** Sections facultatives absentes de la sauvegarde comme de ce navigateur : rien n'est mélangé. */
+  /** Sections facultatives absentes de la sauvegarde : elles seront absentes après restauration. */
   absent: string[];
+  /** Parmi elles, celles que ce navigateur contient aujourd'hui : elles seront retirées, jamais conservées. */
+  removed: string[];
   safety: SafetyPlan;
   /** Gardés en mémoire seulement, jamais affichés ni enregistrés. */
   plainJson: string;
@@ -54,6 +56,9 @@ const reportSchema = z.object({
   backupExportedAt: z.string(),
   counts: z.array(countRow),
   preserved: z.array(z.string()),
+  /** Sections absentes de la sauvegarde, donc absentes après restauration ; facultatif pour les bilans antérieurs. */
+  absent: z.array(z.string()).optional(),
+  removed: z.array(z.string()).optional(),
   safety: z.object({ path: z.string(), size: z.number(), sha256: z.string() }).strict().nullable(),
   safetyNote: z.string().nullable(),
 }).strict();
@@ -107,34 +112,31 @@ function contentsOf(backup: CompleteBackup) {
 
 /** Sections que toute sauvegarde complète v2 contient, même vides (une liste de simulations vide reste une section présente). */
 const REQUIRED_SECTIONS = [["portfolio", "Portefeuille ETF"], ["wealth", "Patrimoine"], ["ledger", "Grand livre"], ["simulations", "Simulations"]] as const;
-/** Sections que le format v2 n'écrit que si le navigateur d'origine les contenait. */
-const OPTIONAL_SECTIONS = [["financialRegistry", "Gestion financière", REGISTRY_KEY], ["snapshots", "Instantanés quotidiens", SNAPSHOTS_KEY]] as const;
+const refused = (failure: BackupCompatibilityError) => new BackupCompatibilityError(failure.family, `${failure.detail}. Restauration refusée`);
 
-/** Une section obligatoire absente ou invalide est nommée et bloque, avant toute préparation. */
+/** Migration en mémoire, puis contrôle : une section obligatoire absente ou invalide est nommée et bloque, avant toute préparation. */
 export function assertRestorableContent(plainJson: string) {
-  let raw: unknown;
-  try { raw = JSON.parse(plainJson); } catch { throw new Error("Sauvegarde illisible : contenu déchiffré mal formé. Restauration refusée"); }
-  const record = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
-  // Les autres formats et versions gardent leur refus existant (« seule une sauvegarde complète v2 »).
-  if (record["format"] === "equilibre-full-backup" && record["version"] === 2) {
-    const missing = REQUIRED_SECTIONS.filter(([key]) => record[key] === undefined || record[key] === null).map(([, label]) => label);
-    if (missing.length) throw new Error(`Sauvegarde incomplète : section${missing.length > 1 ? "s" : ""} obligatoire${missing.length > 1 ? "s" : ""} absente${missing.length > 1 ? "s" : ""} (${missing.join(", ")}). Restauration refusée`);
-  }
-  try { return parseRestoration(plainJson); }
-  catch (cause) { throw new Error(`Sauvegarde invalide : ${reason(cause, "contenu non conforme")}. Restauration refusée`); }
+  try {
+    const migrated = migrateBackup(plainJson);
+    if (!migrated.legacyEtf) {
+      const record = JSON.parse(migrated.json) as Record<string, unknown>;
+      const missing = REQUIRED_SECTIONS.filter(([key]) => record[key] === undefined || record[key] === null).map(([, label]) => label);
+      if (missing.length) throw new BackupCompatibilityError("corrompue", `section${missing.length > 1 ? "s" : ""} obligatoire${missing.length > 1 ? "s" : ""} absente${missing.length > 1 ? "s" : ""} (${missing.join(", ")})`);
+    }
+    return parseRestoration(migrated.json);
+  } catch (cause) { throw refused(classifyBackupError(cause)); }
 }
 
 /**
  * Prépare toutes les sections en mémoire avec le restoreBackup existant, sans rien écrire dans le navigateur :
  * la sauvegarde seule doit former un portefeuille complet et cohérent, puis l'état final prévu aussi.
+ * Les données actuelles ne servent qu'à dire ce qui sera remplacé : leur contenu ne motive jamais un refus de la sauvegarde.
  */
 export function planRestoration(plainJson: string, current: Values) {
   const restoration = assertRestorableContent(plainJson);
   if (restoration.kind !== "complete-v2") throw new Error("Version non prise en charge : seule une sauvegarde complète v2 peut être restaurée");
-  // Jamais de mélange : une section que la sauvegarde n'a pas ne peut pas être complétée par celle de ce navigateur.
-  const without = OPTIONAL_SECTIONS.filter(([field]) => restoration.backup[field] === undefined);
-  const mixed = without.filter(([, , key]) => (current[key] ?? null) !== null).map(([, label]) => label);
-  if (mixed.length) throw new Error(`Sauvegarde incomplète pour ce navigateur : elle ne contient pas la section ${mixed.join(" ni la section ")}, alors que ce navigateur en contient une. La restaurer mélangerait ses données avec vos données actuelles : restauration refusée`);
+  // Règle explicite : une section absente de la sauvegarde reste absente, même si ce navigateur en contient une.
+  const without = OPTIONAL_SECTION_RULES.filter(rule => restoration.backup[rule.field] === undefined);
   const alone = memory({});
   restoreBackup(alone, restoration, snapshot(alone));
   const own = checkBackupReadiness(alone);
@@ -144,7 +146,7 @@ export function planRestoration(plainJson: string, current: Values) {
   catch (cause) { throw new Error(`Préparation en mémoire refusée : ${reason(cause, "données incohérentes")}`); }
   const final = checkBackupReadiness(target);
   if (!final.ok) throw new Error(`L’état restauré serait ${KIND[final.kind]} (${final.section}) : restauration refusée`);
-  return { backup: restoration.backup, planned: snapshot(target), absent: without.map(([, label]) => label) };
+  return { backup: restoration.backup, planned: snapshot(target), absent: without.map(rule => rule.label), removed: without.filter(rule => (current[rule.key] ?? null) !== null).map(rule => rule.label) };
 }
 
 /** Ce qu'exige la sauvegarde de sécurité pour l'état actuel, sans rien chiffrer ni envoyer. */
@@ -170,7 +172,7 @@ export async function prepareRemoteRestoration(input: { path: string; passphrase
   const test = await runRemoteRestorationTest({ path, passphrase, storage, download: async () => file });
   const expected = snapshot(storage);
   const plan = planRestoration(plainJson, expected);
-  return { path, test, exportedAt: plan.backup.exportedAt, contents: contentsOf(plan.backup), absent: plan.absent, safety: safetyPlan(storage), plainJson, expected, planned: plan.planned };
+  return { path, test, exportedAt: plan.backup.exportedAt, contents: contentsOf(plan.backup), absent: plan.absent, removed: plan.removed, safety: safetyPlan(storage), plainJson, expected, planned: plan.planned };
 }
 
 /** Sauvegarde de l'état actuel : garde-fou, chiffrement local, envoi, puis présence et intégrité contrôlées deux fois. */
@@ -252,7 +254,7 @@ export async function executeRemoteRestoration(input: {
 
   const report: RestorationReport = {
     version: 1, restoredAt: (input.now ?? (() => new Date()))().toISOString(), path: prepared.path, sha256: prepared.test.sha256,
-    backupExportedAt: prepared.exportedAt, counts: verified.counts, preserved: [],
+    backupExportedAt: prepared.exportedAt, counts: verified.counts, preserved: [], absent: prepared.absent, removed: prepared.removed,
     safety: safetyBackup, safetyNote: safety.status === "sans-objet" ? safety.reason : null,
   };
   let reportSaved = true;

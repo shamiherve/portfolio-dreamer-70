@@ -3,6 +3,7 @@ import { Download, Upload, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { parseRestoration, readCompleteBackup, restoreBackup, snapshot, type Restoration } from "@/lib/backup-restoration";
 import { SAFETY_KEY, recoverLocalTransaction } from "@/lib/local-transaction";
+import { planRestoration } from "@/lib/remote-restoration";
 import { downloadJson } from "./target-editor";
 import { EncryptedGithubBackup } from "./encrypted-github-backup";
 import { EncryptedRestorationCheck } from "./encrypted-restoration-check";
@@ -10,7 +11,7 @@ import { EncryptedRestorationCheck } from "./encrypted-restoration-check";
 export function FullBackupExport({ ready }: { ready: boolean }) {
   const [summary, setSummary] = useState<ReturnType<typeof readCompleteBackup> | null>(null);
   const [error, setError] = useState("");
-  const [pending, setPending] = useState<{ restoration: Restoration; expected: Record<string, string | null>; name: string } | null>(null);
+  const [pending, setPending] = useState<{ restoration: Restoration; expected: Record<string, string | null>; name: string; absent: string[]; removed: string[] } | null>(null);
   const [safetyAvailable, setSafetyAvailable] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   return <section className="space-y-3 border-y border-border py-4" aria-label="Sauvegarde patrimoniale complète">
@@ -35,14 +36,17 @@ export function FullBackupExport({ ready }: { ready: boolean }) {
       </div>
       <input ref={file} className="hidden" type="file" accept=".json,application/json" aria-label="Fichier de restauration complète" onChange={async e => {
         const f = e.target.files?.[0]; e.target.value = ""; setPending(null); setError(""); if (!f) return;
-        try { if (f.size > 20 * 1024 * 1024) throw new Error("Sauvegarde trop volumineuse : maximum 20 Mo."); recoverLocalTransaction(localStorage); const restoration = parseRestoration(await f.text()); setPending({ restoration, expected: snapshot(localStorage), name: f.name }); }
-        catch (err) { setError(`Restauration refusée : ${err instanceof Error ? err.message : "fichier invalide"}. Aucune donnée remplacée.`); }
+        try { if (f.size > 20 * 1024 * 1024) throw new Error("Sauvegarde trop volumineuse : maximum 20 Mo."); recoverLocalTransaction(localStorage); const text = await f.text(); const restoration = parseRestoration(text); const expected = snapshot(localStorage);
+          // Mêmes règles que pour un fichier du dépôt GitHub : migration, sections obligatoires, préparation complète en mémoire.
+          const plan = restoration.kind === "complete-v2" ? planRestoration(text, expected) : { absent: [], removed: [] };
+          setPending({ restoration, expected, name: f.name, absent: plan.absent, removed: plan.removed }); }
+        catch (err) { setError(`Restauration refusée : ${(err instanceof Error ? err.message : "fichier invalide").replace(/\. Restauration refusée$/, "").replace(/\.$/, "")}. Aucune donnée remplacée.`); }
       }} />
     </div>
     {pending && <div role="dialog" aria-label="Confirmer la restauration complète" className="space-y-3 border-l-2 border-warning bg-surface-muted p-4">
       <h3 className="font-semibold">Restaurer « {pending.name} » ?</h3>
       <p className="text-sm">{pending.restoration.backup.portfolio.positions.length} positions ETF · {pending.restoration.backup.simulations.length} simulations{pending.restoration.kind !== "etf-v1" ? ` · ${pending.restoration.backup.wealth.holdings.length} positions non-ETF · ${pending.restoration.backup.wealth.accounts.length} comptes` : ""}{pending.restoration.kind === "complete-v2" ? ` · ${pending.restoration.backup.ledger.events.length} événements` : ""}.</p>
-      <p className="text-sm text-warning">{pending.restoration.kind === "etf-v1" ? "Ancienne sauvegarde ETF : seuls ETF et simulations seront remplacés. Patrimoine, thème et grand livre restent inchangés." : pending.restoration.kind === "complete-v1" ? "Sauvegarde complète v1 : patrimoine et thème remplacés, grand livre actuel conservé car absent du fichier." : "Données patrimoniales, grand livre et thème remplacés. Comptes/instruments supplémentaires et instantanés remplacés seulement si leur section est présente ; sinon conservés après contrôle des références."} Une copie de sécurité locale sera vérifiée avant remplacement. Fermez les autres onglets de l’application.</p>
+      <p className="text-sm text-warning">{pending.restoration.kind === "etf-v1" ? "Export ETF seul : seuls ETF et simulations seront remplacés. Patrimoine, thème et grand livre restent inchangés." : "Toutes les données de ce navigateur sont remplacées par celles de la sauvegarde : positions, comptes, grand livre, simulations, thème, gestion financière et instantanés."}{pending.absent.length > 0 && ` Absente${pending.absent.length > 1 ? "s" : ""} de ce fichier : ${pending.absent.join(" · ")} — ${pending.absent.length > 1 ? "elles seront absentes" : "elle sera absente"} après restauration${pending.removed.length > 0 ? `, y compris ${pending.removed.join(" et ")} que ce navigateur contient aujourd’hui` : ""}.`} Une copie de sécurité locale sera vérifiée avant remplacement. Fermez les autres onglets de l’application.</p>
       <div className="flex flex-wrap gap-2"><Button size="sm" onClick={() => {
         try { restoreBackup(localStorage, pending.restoration, pending.expected); setSafetyAvailable(true); setPending(null); window.location.reload(); }
         catch (err) { setError(err instanceof Error ? err.message : "Restauration impossible."); }
@@ -58,7 +62,7 @@ export function FullBackupExport({ ready }: { ready: boolean }) {
       {summary.backup.financialRegistry && <p className="text-muted-foreground">Gestion financière : {summary.backup.financialRegistry.accounts.length} comptes/renseignements · {summary.backup.financialRegistry.instruments.length} instruments/renseignements · {summary.backup.financialRegistry.valuations.length} valorisations et corrections conservées.</p>}
       {summary.backup.snapshots && <p className="text-muted-foreground">{summary.backup.snapshots.items.length} instantanés quotidiens inclus.</p>}
       {summary.warnings.map(w => <p key={w} className="text-warning">{w}</p>)}
-      <p className="text-muted-foreground">Brouillons non enregistrés exclus. Aucun PRU ou historique absent n’est ajouté. Conservez ce fichier privé ; vérifiez sa présence dans vos téléchargements. Les sauvegardes complètes v1 et les anciennes sauvegardes ETF restent compatibles avec un périmètre explicite.</p>
+      <p className="text-muted-foreground">Brouillons non enregistrés exclus. Aucun PRU ou historique absent n’est ajouté. Conservez ce fichier privé ; vérifiez sa présence dans vos téléchargements. Les sauvegardes complètes v1 restent lisibles mais ne sont pas restaurables (grand livre absent) ; les exports ETF seuls gardent leur périmètre explicite.</p>
     </div>}
   </section>;
 }
