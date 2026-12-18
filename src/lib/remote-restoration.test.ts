@@ -104,7 +104,7 @@ describe("restauration sécurisée d'une sauvegarde chiffrée du dépôt privé"
     expect(hub.files.size).toBe(2);
   });
 
-  it("2. retour arrière explicite : restaurer la sauvegarde de sécurité rétablit l'état précédent au caractère près", async () => {
+  it("2. retour arrière explicite : restaurer la sauvegarde de sécurité rétablit le contenu précédent", async () => {
     const local = store(entries(2, 5));
     const beforeData = local.data();
     const hub = github({ [CHOSEN]: await sealed(entries(1)) });
