@@ -1,4 +1,5 @@
 import { REGISTRY_KEY, readRegistry, registrySchema } from "./financial-registry";
+import { assertWritesAllowed, writeItem } from "./storage-quota";
 
 export interface FieldChange { field: string; label: string; before: unknown; after: unknown }
 
@@ -15,7 +16,7 @@ export function journalPositionEdit(storage: Pick<Storage, "getItem" | "setItem"
   const r = readRegistry(storage);
   const pick = (side: "before" | "after") => Object.fromEntries([["name", name], ["source", "saisie manuelle de position"], ...changes.map(c => [c.field, c[side]])]);
   const next = registrySchema.parse({ ...r, journal: [...(r.journal ?? []), { id: `${at}:instrument:${itemId}:edit`, at, kind: "instrument", itemId, action: "modification", before: pick("before"), after: pick("after") }] });
-  storage.setItem(REGISTRY_KEY, JSON.stringify(next));
+  writeItem(storage, REGISTRY_KEY, JSON.stringify(next));
 }
 
 /**
@@ -23,6 +24,7 @@ export function journalPositionEdit(storage: Pick<Storage, "getItem" | "setItem"
  * if either step throws, both keys are restored to their exact previous raw content.
  */
 export function atomicFinancialEdit(storage: Pick<Storage, "getItem" | "setItem" | "removeItem">, dataKey: string, writeJournal: () => void, applyChange: () => void) {
+  assertWritesAllowed();
   const saved = [REGISTRY_KEY, dataKey].map(k => [k, storage.getItem(k)] as const);
   try { writeJournal(); applyChange(); }
   catch (e) {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { assertWritesAllowed, writeItem } from "./storage-quota";
 import type { Category } from "./rebalance";
 import { assertNoPendingTransaction, recoverLocalTransaction } from "./local-transaction";
 import { simulationsSchema, SIMULATIONS_KEY, makeId } from "./portfolio";
@@ -37,8 +38,9 @@ export function useSimulations() {
   }, []);
 
   const persist = useCallback((next: Simulation[]) => {
+    assertWritesAllowed();
     assertNoPendingTransaction(window.localStorage);
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(simulationsSchema.parse(next)));
+    writeItem(window.localStorage, STORAGE_KEY, JSON.stringify(simulationsSchema.parse(next)));
     notifyLocalData([STORAGE_KEY]);
   }, []);
 

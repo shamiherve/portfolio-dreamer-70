@@ -9,6 +9,7 @@ import { wealthLabels } from "./canonical-labels";
 import { assertNoNewIdentityIssues, assertWealthChange } from "./business-guards";
 import { useLocalRecord } from "./use-local-record";
 import { notifyLocalData } from "./local-data-events";
+import { assertWritesAllowed, writeItem } from "./storage-quota";
 
 export function useWealth() {
   const local = useLocalRecord(WEALTH_KEY, initialWealth, raw => wealthSchema.parse(raw), "Les données patrimoniales locales sont illisibles ; elles n’ont pas été remplacées.");
@@ -16,6 +17,7 @@ export function useWealth() {
   const wealth = useMemo(() => wealthLabels(renameAccounts(renameClasses(local.value)), registry.registry), [local.value, registry.registry]);
   function commit(next: (w: Wealth) => Wealth) {
     if (!local.ready || local.error || registry.error) throw new Error("Enregistrement indisponible.");
+    assertWritesAllowed();
     assertNoPendingTransaction(localStorage);
     const raw = localStorage.getItem(WEALTH_KEY);
     const before = raw === null ? initialWealth() : wealthSchema.parse(JSON.parse(raw));
@@ -25,7 +27,7 @@ export function useWealth() {
     const r = readRegistry(localStorage);
     assertWealthChange(before, checked, readLedger(localStorage).events);
     assertNoNewIdentityIssues({ p, w: before, r }, { p, w: checked, r });
-    localStorage.setItem(WEALTH_KEY, JSON.stringify(checked));
+    writeItem(localStorage, WEALTH_KEY, JSON.stringify(checked));
     notifyLocalData([WEALTH_KEY]);
   }
   return { wealth, hydrated: local.ready && registry.ready, error: local.error ?? registry.error, commit };

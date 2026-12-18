@@ -17,6 +17,7 @@ import { periodGain, mwrDetail, totalGain, signedEur, signedPct, tone } from "@/
 import { costBasis, gainLines, gainTotals } from "@/lib/cost-basis";
 import { GainDetail, GainSummary } from "@/components/wealth/gain-detail";
 import { resolveHistoryInstruments, unpricedRegistryTrades } from "@/lib/history-instruments";
+import { assertWritesAllowed, isQuotaError, QUOTA_MESSAGE, writeItem } from "@/lib/storage-quota";
 import { BENCHMARKS, BENCHMARK_CACHE_HOURS, BENCHMARK_KEY, compareToBenchmarks, registryWindow, type BenchmarkId } from "@/lib/benchmarks";
 import { useFinancialRegistry } from "@/lib/use-financial-registry";
 import { buildAccountHistory } from "@/lib/wealth-snapshot";
@@ -209,9 +210,9 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
         added.push(date);
       }
       if (!added.length) return;
-      localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify(next)); notifyLocalData([SNAPSHOTS_KEY]);
+      assertWritesAllowed(); writeItem(localStorage, SNAPSHOTS_KEY, JSON.stringify(next)); notifyLocalData([SNAPSHOTS_KEY]);
       setCaught(added.filter(d => d !== snapDay));
-    } catch { setErr("Instantané non enregistré."); }
+    } catch (e) { setErr(isQuotaError(e) ? `Instantané non enregistré. ${QUOTA_MESSAGE}` : "Instantané non enregistré."); }
   }, [loading, snaps, series, allPerf, plan]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function enableSnapshots() {
@@ -220,7 +221,7 @@ export function WealthEvolution({ portfolio, wealth }: { portfolio: Portfolio; w
       const now = new Date().toISOString();
       const s = snapshotsSchema.parse({ version: 1, enabledAt: now, backupAt: now, items: [] });
       if (localStorage.getItem(SNAPSHOTS_KEY) !== null) return;
-      localStorage.setItem(SNAPSHOTS_KEY, JSON.stringify(s)); notifyLocalData([SNAPSHOTS_KEY]);
+      assertWritesAllowed(); writeItem(localStorage, SNAPSHOTS_KEY, JSON.stringify(s)); notifyLocalData([SNAPSHOTS_KEY]);
     } catch (e) { setErr(e instanceof Error ? `Sauvegarde impossible : ${e.message}` : "Sauvegarde impossible : instantanés non activés."); }
   }
 

@@ -10,6 +10,7 @@ import { portfolioLabels } from "./canonical-labels";
 import { assertNoNewIdentityIssues, assertPortfolioChange } from "./business-guards";
 import { useLocalRecord } from "./use-local-record";
 import { notifyLocalData } from "./local-data-events";
+import { assertWritesAllowed, writeItem } from "./storage-quota";
 
 export function usePortfolio() {
   const local = useLocalRecord(PORTFOLIO_KEY, initialPortfolio, raw => portfolioSchema.parse(raw), "Les données ETF sont illisibles ; elles n’ont pas été remplacées.");
@@ -17,6 +18,7 @@ export function usePortfolio() {
   const portfolio = useMemo(() => portfolioLabels(local.value, registry.registry), [local.value, registry.registry]);
   function commit(next: Portfolio | ((current: Portfolio) => Portfolio)) {
     if (!local.ready || local.error || registry.error) throw new Error("Enregistrement indisponible : données non chargées ou illisibles.");
+    assertWritesAllowed();
     assertNoPendingTransaction(localStorage);
     const raw = localStorage.getItem(PORTFOLIO_KEY);
     const before = raw === null ? initialPortfolio() : portfolioSchema.parse(JSON.parse(raw));
@@ -26,7 +28,7 @@ export function usePortfolio() {
     const w = wraw === null ? initialWealth() : wealthSchema.parse(JSON.parse(wraw));
     assertPortfolioChange(before, checked, readLedger(localStorage).events);
     assertNoNewIdentityIssues({ p: before, w, r }, { p: checked, w, r });
-    localStorage.setItem(PORTFOLIO_KEY, JSON.stringify(checked));
+    writeItem(localStorage, PORTFOLIO_KEY, JSON.stringify(checked));
     notifyLocalData([PORTFOLIO_KEY]);
   }
   function restore(backup: Backup) {

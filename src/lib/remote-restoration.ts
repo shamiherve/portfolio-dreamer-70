@@ -247,7 +247,7 @@ export async function executeRemoteRestoration(input: {
   const verified = verifyRestored(storage, prepared);
   if ("problem" in verified) {
     // La copie de sécurité locale reste celle de l'état précédent ; le retour arrière réécrit cet état tel quel.
-    try { atomicLocalWrite(storage, before, localSafety); } catch { /* constaté juste après */ }
+    try { atomicLocalWrite(storage, before, localSafety, undefined, { restoration: true }); } catch { /* constaté juste après */ }
     const intact = same(snapshot(storage), before);
     return { ok: false, stage: "verification", dataIntact: intact, safety: safetyBackup, message: `Vérification après restauration en échec : ${verified.problem}. ${intact ? "L’état précédent a été rétabli intégralement." : "Le retour à l’état précédent n’a pas pu être confirmé : rechargez la page avant toute autre action."}` };
   }

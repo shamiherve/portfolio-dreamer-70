@@ -76,7 +76,7 @@ export function restoreBackup(storage: LocalStorageAccess, pending: Restoration,
     values[LEDGER_KEY] = JSON.stringify(checked.backup.ledger);
     for (const rule of OPTIONAL_SECTION_RULES) { const section = checked.backup[rule.field]; values[rule.key] = section === undefined ? null : JSON.stringify(section); }
   }
-  atomicLocalWrite(storage, values, safety.content, expected);
+  atomicLocalWrite(storage, values, safety.content, expected, { restoration: true });
   return safety;
 }
 export function appendLedger(storage: LocalStorageAccess, ledger: Ledger, expected: Record<string, string | null>) {

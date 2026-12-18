@@ -17,6 +17,7 @@ import { ManualOperations } from "./manual-operations";
 import { RemoteBackupList } from "./remote-backup-list";
 import { AutoBackupPanel } from "./auto-backup-panel";
 import { BackupAccess } from "./backup-access";
+import { StorageStatus } from "./storage-status";
 import { subscribeLocalData } from "@/lib/local-data-events";
 import { DATA_KEYS } from "@/lib/local-transaction";
 
@@ -72,6 +73,7 @@ export function HistoryWorkbench() {
     <BackupAccess />
     <AutoBackupPanel />
     <RemoteBackupList />
+    <StorageStatus />
     <ManualOperations data={data} expected={expected} onSaved={reload} />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     <section className="space-y-5 border-b border-border pb-6" aria-label="Import historique">
